@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- plug on a cable (symbolic) -->
+  <g fill="#2e3436" stroke="#2e3436" stroke-width="2" stroke-linecap="round">
+    <line x1="2.5" y1="12" x2="7" y2="12" stroke-width="2"/>
+  </g>
+  <g fill="#2e3436">
+    <rect x="6" y="8" width="9" height="8" rx="2.5"/>
+    <rect x="15" y="9.5" width="6" height="5" rx="1"/>
+  </g>
+</svg>

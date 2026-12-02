@@ -1,0 +1,5 @@
+#!/usr/bin/make -f
+# Force the pyproject backend (Debian 12 may not detect it automatically).
+export PYBUILD_SYSTEM=pyproject
+%:
+	dh $@ --with python3 --buildsystem=pybuild

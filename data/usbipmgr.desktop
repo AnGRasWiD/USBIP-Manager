@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=USBIP Manager
+Comment=Connect USB devices over the network (USB/IP)
+Exec=usbipmgr-gui
+Icon=usbipmgr
+Terminal=false
+Categories=Utility;Network;
+Keywords=usbip;usb;printer;network;
+StartupNotify=true

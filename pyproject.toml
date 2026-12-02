@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "usbipmgr"
+version = "1.0.0"
+description = "Tiny USB/IP client: graphical manager + CLI"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "WTFPL" }
+authors = [{ name = "usbipmgr" }]
+keywords = ["usbip", "usb", "network", "printer"]
+classifiers = [
+  "Environment :: X11 Applications :: GTK",
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Hardware",
+]
+
+# GUI korzysta z PyGObject/GTK4 dostarczanych przez system (nie przez pip).
+dependencies = []
+
+[project.optional-dependencies]
+gui = []
+
+[project.scripts]
+usbipmgr = "usbipmgr.cli:main"
+usbipmgr-gui = "usbipmgr.gui:main"
+
+[tool.setuptools]
+packages = ["usbipmgr"]
+
+[tool.setuptools.data-files]
+"share/applications" = ["data/usbipmgr.desktop"]
+"share/icons/hicolor/scalable/apps" = ["data/icons/usbipmgr.svg", "data/icons/usbipmgr-symbolic.svg"]

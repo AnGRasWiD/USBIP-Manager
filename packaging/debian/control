@@ -1,0 +1,15 @@
+Source: usbipmgr
+Section: utils
+Priority: optional
+Maintainer: usbipmgr <usbipmgr@example.org>
+Build-Depends: debhelper-compat (= 13), dh-python, python3-all, python3-setuptools, python3-build, python3-installer
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/AnGRasWiD/USBIP-Manager
+
+Package: usbipmgr
+Architecture: all
+Depends: ${python3:Depends}, ${misc:Depends}, python3-gi, gir1.2-gtk-4.0, usbip | linux-tools-common
+Description: Tiny USB/IP client (GTK4 GUI + CLI)
+ A tiny USB/IP client: a graphical manager (GTK4) and a CLI to remember
+ servers, list devices and attach them with a single command.

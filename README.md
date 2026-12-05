@@ -148,13 +148,18 @@ machine, run:
 usbipmgr apps
 ```
 
-The icons are made from the program's own Linux entry (`.desktop` file) and
-are refreshed automatically every time the USBIP Manager app starts, and once
-an hour in the background (a launchd job - the macOS cron; the uninstaller
-removes it). Their windows are shown with
-[XQuartz](https://www.xquartz.org) (`brew install --cask xquartz`, then log
-out and back in - needed only once); if XQuartz is missing, the icon tells
-you.
+The icons are made from the program's own Linux entry (`.desktop` file).
+They are refreshed automatically:
+
+- every time the USBIP Manager app starts, and
+- **once an hour in the background**: the installer registers a launchd job
+  (the macOS cron) that runs `usbipmgr apps` - you can see it with
+  `launchctl list | grep usbipmgr`, its log is `/tmp/usbipmgr-apps-sync.log`,
+  and `./uninstall.sh` removes it together with the VM.
+
+Their windows are shown with [XQuartz](https://www.xquartz.org)
+(`brew install --cask xquartz`, then log out and back in - needed only once);
+if XQuartz is missing, the icon tells you.
 
 #### Native host install (advanced)
 
@@ -240,6 +245,7 @@ usbipmgr connect my-server    # attach (single command)
 usbipmgr disconnect my-server # detach
 usbipmgr ports                # what is attached right now
 usbipmgr remove my-server     # remove from the list
+usbipmgr apps                 # macOS icons for the programs installed in the VM
 usbipmgr gui                  # launch the graphical client
 ```
 

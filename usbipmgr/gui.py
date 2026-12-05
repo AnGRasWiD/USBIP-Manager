@@ -10,6 +10,7 @@ import threading
 
 import gi
 
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
@@ -175,6 +176,10 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------ list
     def set_status(self, text: str) -> None:
         self.statusbar.set_text(text)
+        self.statusbar.set_tooltip_text(text)
+
+    def show_error(self, message: str) -> None:
+        ErrorDialog(self, message).present()
 
     def reload_servers(self, select: str | None = None) -> None:
         if self._row_popover is not None:
@@ -377,11 +382,14 @@ class MainWindow(Gtk.ApplicationWindow):
             _in_thread(lambda: core.detach(port), lambda res, err: self._after_toggle(srv, dev, err))
         else:
             self.set_status(f"Attaching {dev['name']}…")
-            _in_thread(lambda: core.attach(srv["host"], dev["busid"]), lambda res, err: self._after_toggle(srv, dev, err))
+            _in_thread(lambda: core.attach(srv["host"], dev["busid"],
+                                           port=int(srv.get("port") or core.DEFAULT_PORT)),
+                       lambda res, err: self._after_toggle(srv, dev, err))
 
     def _after_toggle(self, srv: dict, dev: dict, error) -> None:
         if error is not None:
             self.set_status(f"Error: {error}")
+            self.show_error(str(error))
         else:
             self.set_status(f"Done: {dev['name']}")
         self.refresh_detail()
@@ -394,7 +402,11 @@ class MainWindow(Gtk.ApplicationWindow):
         _in_thread(lambda: core.detach_server(srv["host"]), lambda res, err: self._after_disconnect(srv, err))
 
     def _after_disconnect(self, srv: dict, error) -> None:
-        self.set_status(f"Error: {error}" if error else f"Detached devices from {srv['name']}")
+        if error is not None:
+            self.set_status(f"Error: {error}")
+            self.show_error(str(error))
+        else:
+            self.set_status(f"Detached devices from {srv['name']}")
         self.refresh_detail()
 
     def on_add(self, _btn) -> None:
@@ -506,6 +518,35 @@ class AddServerDialog(Gtk.Window):
         self.close()
 
 
+class ErrorDialog(Gtk.Window):
+    """Shows the full error text (no Gtk.AlertDialog, for GTK4 < 4.10)."""
+
+    def __init__(self, parent: Gtk.Window, message: str):
+        super().__init__(title="Error", modal=True, transient_for=parent)
+        self.set_default_size(460, 170)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+        self.set_child(box)
+
+        label = Gtk.Label(label=message, wrap=True, xalign=0, selectable=True)
+        label.set_max_width_chars(60)
+        label.set_vexpand(True)
+        label.set_valign(Gtk.Align.START)
+        box.append(label)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        ok = Gtk.Button(label="OK")
+        ok.add_css_class("suggested-action")
+        ok.connect("clicked", lambda *_: self.close())
+        buttons.append(ok)
+        box.append(buttons)
+
+
 class ConfirmDialog(Gtk.Window):
     """A simple confirmation window (no Gtk.AlertDialog, for GTK4 < 4.10)."""
 
@@ -579,8 +620,8 @@ class App(Gtk.Application):
     # -- tray menu: attached devices (Detach) + servers (Attach) -------------
     def _tray_menu(self) -> list[dict]:
         entries: list[dict] = []
-        if core.IS_MACOS:
-            # macOS cannot attach (no vhci-hcd): server entries just show the window.
+        if core.IS_MACOS and core.macos_backend() is None:
+            # No attach backend: server entries just show the window.
             for srv in core.servers():
                 entries.append({"label": f"Show  {srv.get('name')}",
                                 "callback": (lambda s=srv: self._tray_show(s))})
@@ -607,7 +648,8 @@ class App(Gtk.Application):
     def _tray_attach(self, srv: dict) -> None:
         def work() -> None:
             try:
-                core.attach(srv["host"], core.resolve_busid(srv))
+                core.attach(srv["host"], core.resolve_busid(srv),
+                            port=int(srv.get("port") or core.DEFAULT_PORT))
             except Exception:  # noqa: BLE001 - tray action, best effort
                 pass
             if self.tray is not None:

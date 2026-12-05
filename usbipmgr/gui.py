@@ -162,14 +162,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
         # --- context menu for the server rows (right click) ---
         self._row_popover: Gtk.Popover | None = None
-        self._server_menu = Gio.Menu()
-        self._server_menu.append("Refresh", "win.server-refresh")
-        self._server_menu.append("Remove server", "win.server-remove")
-        for name, callback in (("server-refresh", self.on_menu_refresh),
-                               ("server-remove", self.on_menu_remove)):
-            action = Gio.SimpleAction.new(name, None)
-            action.connect("activate", callback)
-            self.add_action(action)
 
         self.reload_servers()
 
@@ -256,15 +248,33 @@ class MainWindow(Gtk.ApplicationWindow):
         self.server_list.select_row(row)
         if self._row_popover is not None:
             self._row_popover.popdown()
-        popover = Gtk.PopoverMenu.new_from_model(self._server_menu)
+        popover = Gtk.Popover()
         popover.set_parent(row)
         popover.set_has_arrow(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        for label, callback in (("Refresh", self.on_menu_refresh),
+                                ("Remove server", self.on_menu_remove)):
+            button = Gtk.Button(label=label)
+            button.add_css_class("flat")
+            button.set_halign(Gtk.Align.FILL)
+            button.connect("clicked", lambda _b, cb=callback: self._run_menu_action(cb))
+            box.append(button)
+        popover.set_child(box)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         popover.set_pointing_to(rect)
         popover.connect("closed", self._on_row_popover_closed)
         self._row_popover = popover
         popover.popup()
+
+    def _run_menu_action(self, callback) -> None:
+        if self._row_popover is not None:
+            self._row_popover.popdown()
+        callback()
 
     def _on_row_popover_closed(self, popover) -> None:
         popover.unparent()

@@ -62,9 +62,13 @@ user). To install without building a package (copies files into `~/.local`):
 ### macOS
 
 On a Mac, USBIP Manager runs inside a small Linux machine that the installer
-sets up for you (using a tool called [Lima](https://lima-vm.io)). macOS itself
-does not allow USB/IP to work directly, but the little Linux machine can do it
-- and it can see your Mac home folder, so sharing files is easy.
+sets up for you (using a tool called [Lima](https://lima-vm.io)).
+
+**Why a Linux machine?** USB/IP needs a special driver that macOS does not
+let normal programs use. The usual workaround is to switch off a macOS
+protection called SIP - we do not want to ask you to do that. Inside a small
+Linux machine this driver is completely normal, so everything simply works.
+The machine can also see your Mac home folder, so sharing files is easy.
 
 **You do not have to change anything in macOS** - no SIP disabling, nothing.
 

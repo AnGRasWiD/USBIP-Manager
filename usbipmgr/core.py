@@ -438,6 +438,8 @@ export PATH
 DISPLAY="$(launchctl getenv DISPLAY 2>/dev/null)"
 [ -n "$DISPLAY" ] || DISPLAY=":0"
 export DISPLAY
+# Don't let XQuartz open its own local xterm when it starts.
+defaults write org.xquartz.X11 app_to_run /usr/bin/true 2>/dev/null || true
 open -a XQuartz >/dev/null 2>&1 || true
 sleep 1
 SSH_CONFIG="$HOME/.lima/$LIMA_INSTANCE/ssh.config"
@@ -457,7 +459,13 @@ if [ ! -r "$SSH_CONFIG" ]; then
   SSH_CONFIG="$TMP/ssh.config"
 fi
 # No connection multiplexing: X11 forwarding needs a fresh connection.
-exec ssh -F "$SSH_CONFIG" -o ControlMaster=no -o ControlPath=none -X "lima-$LIMA_INSTANCE" __EXEC__
+ssh -F "$SSH_CONFIG" -o ControlMaster=no -o ControlPath=none -X "lima-$LIMA_INSTANCE" __EXEC__
+status=$?
+# Quit XQuartz when the last program using it has finished.
+sleep 1
+clients="$(DISPLAY=:0 xlsclients 2>/dev/null)" && [ -z "$clients" ] \
+  && osascript -e 'tell application "XQuartz" to quit' >/dev/null 2>&1
+exit $status
 """
 
 

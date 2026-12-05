@@ -157,6 +157,20 @@ if [ "$DISTRO" = "macos" ]; then
     fi
   done
 fi
+# macOS: remove the hourly app-icon refresh job (launchd)
+if [ "$DISTRO" = "macos" ]; then
+  agent="$USER_HOME/Library/LaunchAgents/io.github.usbipmgr.apps-sync.plist"
+  if [ -f "$agent" ]; then
+    target_uid="$(id -u)"
+    if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then
+      target_uid="$(id -u "$SUDO_USER" 2>/dev/null || echo 0)"
+    fi
+    launchctl bootout "gui/$target_uid/io.github.usbipmgr.apps-sync" >/dev/null 2>&1 \
+      || launchctl unload "$agent" >/dev/null 2>&1 || true
+    rm -f "$agent"
+    log "Removed the hourly app-icon refresh job"
+  fi
+fi
 if [ -e "/usr/local/lib/$PKG" ] || [ -e "/usr/local/bin/$PKG" ] || [ -e "/usr/local/bin/$PKG-gui" ]; then
   $SUDO rm -rf "/usr/local/lib/$PKG"
   $SUDO rm -f "/usr/local/bin/$PKG" "/usr/local/bin/$PKG-gui" \

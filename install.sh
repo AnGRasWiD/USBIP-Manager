@@ -360,12 +360,20 @@ macos_lima_vm() {
   case "$distro" in
     arch) distro="archlinux" ;;  # the Lima template name
   esac
+  local mounts='.mounts = [{"location": "~", "mountPoint": "/machome", "writable": true}]'
   if limactl list --quiet 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
     log "Lima VM '$LIMA_INSTANCE' already exists"
+    # Older machines mount the Mac home at /Users/<name>; move it to /machome.
+    if ! grep -q "machome" "$HOME/.lima/$LIMA_INSTANCE/lima.yaml" 2>/dev/null; then
+      log "Moving the shared Mac home to /machome (restarting the VM)"
+      limactl stop "$LIMA_INSTANCE" >/dev/null 2>&1 || true
+      limactl edit --set "$mounts" "$LIMA_INSTANCE" >/dev/null 2>&1 || true
+      limactl start "$LIMA_INSTANCE" --tty=false >/dev/null 2>&1 || true
+    fi
   else
     log "Creating the Lima VM '$LIMA_INSTANCE' ($distro) - this downloads an image"
     limactl start --name="$LIMA_INSTANCE" --tty=false \
-      --set '.mounts = [{"location": "~", "writable": true}]' \
+      --set "$mounts" \
       "template://$distro" || { warn "could not start the Lima VM"; return 1; }
   fi
   limactl list --quiet 2>/dev/null | grep -qx "$LIMA_INSTANCE"
@@ -447,8 +455,8 @@ macos_lima_notes() {
     "$C_CYAN" "$LIMA_INSTANCE" "$C_RESET" "$LIMA_DISTRO"
   printf '    - CLI: %susbipmgr%s (connect / disconnect go through the VM)\n' \
     "$C_GREEN" "$C_RESET"
-  printf '    - shell: %slimactl shell %s%s; the Mac home is shared there\n' \
-    "$C_GREEN" "$LIMA_INSTANCE" "$C_RESET"
+  printf '    - shell: %slimactl shell %s%s; the Mac home is shared at %s/machome%s\n' \
+    "$C_GREEN" "$LIMA_INSTANCE" "$C_RESET" "$C_CYAN" "$C_RESET"
   printf '    - attaching works without disabling SIP\n'
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;

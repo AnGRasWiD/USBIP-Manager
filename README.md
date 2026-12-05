@@ -93,7 +93,7 @@ After that you have:
 - the Linux machine itself - run `limactl shell usbipmgr` for a terminal
   inside it. The machine has its own home folder (that is where its files and
   the programs you install live), and your Mac home folder is shared into it
-  at `/Users/<you>` (read-write), so you can move files in and out easily.
+  at `/machome` (read-write), so you can move files in and out easily.
 
 #### Prefer a different Linux?
 
@@ -120,15 +120,15 @@ A complete example - a scanner app with the manufacturer's driver:
 3. Install the app:
    `sudo apt update && sudo apt install simple-scan sane-utils`.
 4. Install the driver you downloaded: your Mac's Downloads folder is at
-   `/Users/<you>/Downloads` inside the machine, so for example:
-   `sudo apt install /Users/<you>/Downloads/brother-scanner.deb`.
+   `/machome/Downloads` inside the machine, so for example:
+   `sudo apt install /machome/Downloads/brother-scanner.deb`.
    The driver has to be a **Linux** package, and on Apple Silicon it has to be
    for **arm64 / aarch64** - macOS drivers or Intel-Linux drivers will not
    work in the machine.
 5. Check that the device is seen: `scanimage -L` (for a printer: `lsusb`,
    `lpstat -p`).
 6. Use it. Command-line tools can write straight to your Mac home folder:
-   `scanimage --format=png > /Users/<you>/Downloads/scan.png`.
+   `scanimage --format=png > /machome/Downloads/scan.png`.
    Graphical programs need a screen on the Mac; the simplest way is XQuartz:
    install it once (`brew install --cask xquartz`, then log out and back in)
    and start the program over SSH (this needs `xauth` in the machine once:

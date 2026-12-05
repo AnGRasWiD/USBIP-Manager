@@ -500,6 +500,16 @@ VMSCRIPT
   limactl shell "$LIMA_INSTANCE" -- bash -lc \
     'gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark' \
     >/dev/null 2>&1 || true
+  # ImageMagick is only a dependency of gscan2pdf; its "display" tool would
+  # get a confusing Mac icon of its own. Hide it with a user-level entry
+  # (which overrides the system one in the app sync).
+  limactl shell "$LIMA_INSTANCE" -- bash -lc '
+    mkdir -p ~/.local/share/applications
+    for f in /usr/share/applications/display-*.desktop; do
+      [ -e "$f" ] || continue
+      { echo "[Desktop Entry]"; grep -E "^(Type|Name|Exec|Icon)=" "$f"; echo NoDisplay=true; } \
+        > ~/.local/share/applications/"$(basename "$f")"
+    done' >/dev/null 2>&1 || true
   log "Scanning is ready (gscan2pdf is installed in the machine)"
 }
 

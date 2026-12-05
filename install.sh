@@ -437,6 +437,34 @@ VMSCRIPT
     || { warn "vhci-hcd is still missing in the VM"; return 1; }
 }
 
+# An hourly refresh of the VM app icons, as a launchd job (the macOS cron).
+macos_lima_schedule() {
+  local agent="$HOME/Library/LaunchAgents/io.github.usbipmgr.apps-sync.plist"
+  local label="io.github.usbipmgr.apps-sync"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat > "$agent" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$HOME/.local/bin/$PKG</string>
+    <string>apps</string>
+  </array>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>StandardOutPath</key><string>/tmp/$PKG-apps-sync.log</string>
+  <key>StandardErrorPath</key><string>/tmp/$PKG-apps-sync.log</string>
+</dict>
+</plist>
+EOF
+  launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$agent" >/dev/null 2>&1 \
+    || launchctl load "$agent" >/dev/null 2>&1 \
+    || warn "could not schedule the hourly app-icon refresh"
+}
+
 macos_lima_install() {
   macos_lima_ensure || return 1
   macos_lima_vm || return 1
@@ -451,6 +479,7 @@ macos_lima_install() {
   limactl shell "$LIMA_INSTANCE" -- bash -lc 'sudo apt-get install -y -qq xauth' \
     >/dev/null 2>&1 || true
   "$HOME/.local/bin/$PKG" apps >/dev/null 2>&1 || true
+  macos_lima_schedule
 }
 
 macos_lima_notes() {
@@ -461,7 +490,7 @@ macos_lima_notes() {
     "$C_GREEN" "$C_RESET"
   printf '    - shell: %slimactl shell %s%s; the Mac home is shared at %s/machome%s\n' \
     "$C_GREEN" "$LIMA_INSTANCE" "$C_RESET" "$C_CYAN" "$C_RESET"
-  printf '    - GUI apps from the VM: %susbipmgr apps%s refreshes their icons (XQuartz for windows)\n' \
+  printf '    - GUI apps from the VM: %susbipmgr apps%s refreshes their icons hourly (XQuartz for windows)\n' \
     "$C_GREEN" "$C_RESET"
   printf '    - attaching works without disabling SIP\n'
   case ":$PATH:" in

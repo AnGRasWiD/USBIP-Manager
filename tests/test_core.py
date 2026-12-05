@@ -345,5 +345,45 @@ class MacLimaTest(unittest.TestCase):
         self.assertEqual(ports[0]["host"], "server.example")
 
 
+class VmAppsTest(unittest.TestCase):
+    """macOS: app icons for the programs installed in the Lima VM."""
+
+    def test_clean_exec_strips_field_codes(self):
+        self.assertEqual(core._clean_exec("simple-scan %U"), "simple-scan")
+        self.assertEqual(core._clean_exec("/usr/bin/foo --bar %F"), "/usr/bin/foo --bar")
+        self.assertEqual(core._clean_exec(""), "")
+
+    def test_safe_app_name(self):
+        self.assertEqual(core._safe_app_name("Demo App"), "Demo App")
+        self.assertNotIn("/", core._safe_app_name("a/b"))
+
+    def test_sync_creates_and_removes_bundles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apps_dir = core.Path(tmp) / "Applications"
+            app = {"name": "Demo App", "exec": "demo %U", "icon": ""}
+            with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "vm_apps", return_value=[app]):
+                result = core.sync_vm_apps(apps_dir)
+            self.assertEqual(result["created"], ["Demo App"])
+            bundle = apps_dir / "Demo App.app"
+            launcher = bundle / "Contents" / "MacOS" / "Demo App"
+            self.assertTrue(launcher.exists())
+            self.assertTrue((bundle / "Contents" / "Resources" / core._VM_APP_MARKER).exists())
+            text = launcher.read_text()
+            self.assertIn("demo", text)
+            self.assertIn("XQuartz", text)
+            with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "vm_apps", return_value=[]):
+                result = core.sync_vm_apps(apps_dir)
+            self.assertEqual(result["removed"], ["Demo App"])
+            self.assertFalse(bundle.exists())
+
+    def test_sync_requires_the_vm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(core, "lima_instance", return_value=None):
+                with self.assertRaises(core.UsbipError):
+                    core.sync_vm_apps(core.Path(tmp))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -621,7 +621,16 @@ class App(Gtk.Application):
                                      menu_provider=self._tray_menu)
             except Exception:  # noqa: BLE001 - the tray icon is optional
                 self.tray = None
+            if core.IS_MACOS and core.lima_instance() is not None:
+                threading.Thread(target=self._sync_vm_apps, daemon=True).start()
         self.window.present()
+
+    def _sync_vm_apps(self) -> None:
+        """Refresh the macOS icons for the programs installed in the VM."""
+        try:
+            core.sync_vm_apps()
+        except Exception:  # noqa: BLE001 - best effort
+            pass
 
     def _present(self) -> None:
         if self.window is not None:

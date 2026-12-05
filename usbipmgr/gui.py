@@ -5,8 +5,15 @@ Launched as ``usbipmgr-gui`` or ``usbipmgr gui``.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
+
+# The interface is English-only: keep GTK's own strings (e.g. the About
+# dialog's tabs) from following the system language.
+os.environ["LC_ALL"] = "en_US.UTF-8"
+os.environ["LANG"] = "en_US.UTF-8"
+os.environ["LANGUAGE"] = "en"
 
 import gi
 
@@ -445,25 +452,32 @@ class MainWindow(Gtk.ApplicationWindow):
     # ---------------------------------------------------------------- refresh
     def refresh_all(self) -> None:
         self.set_status("Refreshing…")
+        _in_thread(self._refresh_work, self._after_refresh)
+
+    def _refresh_work(self):
+        servers = core.servers()
         attached_hosts = set()
-        try:
-            attached_hosts = {p.get("host") for p in core.attached() if p.get("host")}
-        except core.UsbipError:
-            pass
-        for srv in core.servers():
-            _in_thread(lambda s=srv: (s, core.check_host(s["host"], int(s.get("port") or core.DEFAULT_PORT))),
-                       lambda res, err, ah=attached_hosts: self._apply_reachability(res, err, ah))
+        if servers:
+            try:
+                attached_hosts = {p.get("host") for p in core.attached() if p.get("host")}
+            except core.UsbipError:
+                pass
+        results = [
+            (srv, core.check_host(srv["host"], int(srv.get("port") or core.DEFAULT_PORT)))
+            for srv in servers
+        ]
+        return attached_hosts, results
+
+    def _after_refresh(self, result, error) -> None:
+        if error is None and result is not None:
+            attached_hosts, results = result
+            for srv, online in results:
+                row = self._rows.get(srv["name"])
+                if row is not None:
+                    row._dot.set_markup(_dot(online, attached=srv["host"] in attached_hosts))
+        self.set_status("Ready")
         if self.selected is not None:
             self.refresh_detail()
-
-    def _apply_reachability(self, result, error, attached_hosts=()) -> None:
-        if error is not None or result is None:
-            return
-        srv, online = result
-        row = self._rows.get(srv["name"])
-        if row is not None:
-            row._dot.set_markup(_dot(online, attached=srv["host"] in attached_hosts))
-        self.set_status("Ready")
 
     def show_about(self) -> None:
         about = Gtk.AboutDialog()

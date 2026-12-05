@@ -138,11 +138,14 @@ def cmd_apps(args: argparse.Namespace) -> int:
     result = core.sync_vm_apps()
     created = result.get("created", [])
     removed = result.get("removed", [])
-    print(f"App icons: {len(created)} up to date")
-    for name in created:
-        print(f"  {name}")
+    if created:
+        print(f"Synced {len(created)} app icon(s):")
+        for name in created:
+            print(f"  {name}")
+    else:
+        print("No graphical programs found in the machine - nothing to sync.")
     for name in removed:
-        print(f"  removed: {name}")
+        print(f"Removed: {name}")
     return 0
 
 

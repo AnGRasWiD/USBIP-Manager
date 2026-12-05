@@ -427,25 +427,37 @@ _LAUNCHER_TEMPLATE = """\
 # window through XQuartz.
 LIMA_INSTANCE="usbipmgr"
 LIMACTL="__LIMACTL__"
-if [ ! -x "$LIMACTL" ]; then
-  for candidate in /opt/homebrew/bin/limactl /usr/local/bin/limactl /opt/local/bin/limactl; do
-    if [ -x "$candidate" ]; then LIMACTL="$candidate"; break; fi
-  done
-fi
-if [ ! -x "$LIMACTL" ]; then
-  osascript -e 'display alert "Lima is not installed" message "Re-run the USBIP Manager installer." as warning' 2>/dev/null
-  exit 1
-fi
 if [ ! -d /Applications/Utilities/XQuartz.app ] && [ ! -d /Applications/XQuartz.app ]; then
   osascript -e 'display alert "XQuartz is required" message "Graphical programs from the Linux machine need XQuartz.\\n\\nInstall it with:\\n\\n  brew install --cask xquartz\\n\\nthen log out and back in, and start this app again." as warning' 2>/dev/null
   exit 1
 fi
+# ssh needs xauth to set up the X11 tunnel; on macOS it lives in /opt/X11/bin.
+PATH="/opt/X11/bin:$PATH"
+export PATH
+# XQuartz 2.8+ announces its display through launchd; :0 is the fallback.
+DISPLAY="$(launchctl getenv DISPLAY 2>/dev/null)"
+[ -n "$DISPLAY" ] || DISPLAY=":0"
+export DISPLAY
 open -a XQuartz >/dev/null 2>&1 || true
 sleep 1
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-"$LIMACTL" show-ssh --format=config "$LIMA_INSTANCE" > "$TMP/ssh.config" 2>/dev/null || exit 1
-DISPLAY=:0 exec ssh -F "$TMP/ssh.config" -X "lima-$LIMA_INSTANCE" __EXEC__
+SSH_CONFIG="$HOME/.lima/$LIMA_INSTANCE/ssh.config"
+if [ ! -r "$SSH_CONFIG" ]; then
+  if [ ! -x "$LIMACTL" ]; then
+    for candidate in /opt/homebrew/bin/limactl /usr/local/bin/limactl /opt/local/bin/limactl; do
+      if [ -x "$candidate" ]; then LIMACTL="$candidate"; break; fi
+    done
+  fi
+  if [ ! -x "$LIMACTL" ]; then
+    osascript -e 'display alert "Lima is not installed" message "Re-run the USBIP Manager installer." as warning' 2>/dev/null
+    exit 1
+  fi
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  "$LIMACTL" show-ssh --format=config "$LIMA_INSTANCE" > "$TMP/ssh.config" 2>/dev/null || exit 1
+  SSH_CONFIG="$TMP/ssh.config"
+fi
+# No connection multiplexing: X11 forwarding needs a fresh connection.
+exec ssh -F "$SSH_CONFIG" -o ControlMaster=no -o ControlPath=none -X "lima-$LIMA_INSTANCE" __EXEC__
 """
 
 

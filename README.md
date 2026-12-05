@@ -135,6 +135,13 @@ A complete example - a scanner app with the manufacturer's driver:
    work in the machine.
 5. Check that the device is seen: `scanimage -L` (for a printer: `lsusb`,
    `lpstat -p`).
+
+   > **Old 32-bit drivers on Apple Silicon:** some vendor packages (for
+   > example, the Brother drivers for older printers and scanners) are 32-bit
+   > only. The machine can still run them - enable 32-bit packages and
+   > emulation once:
+   > `sudo dpkg --add-architecture i386 && sudo apt install qemu-user-static binfmt-support`
+   > - then install the `.i386.deb` files (or the 32-bit program) normally.
 6. Use it. Command-line tools can write straight to your Mac home folder:
    `scanimage --format=png > /machome/Downloads/scan.png`.
    Graphical programs need a screen on the Mac; the simplest way is XQuartz:

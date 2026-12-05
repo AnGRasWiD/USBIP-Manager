@@ -148,6 +148,15 @@ if [ "$DISTRO" = "macos" ] && command -v limactl >/dev/null 2>&1; then
     limactl delete --force "$PKG" >/dev/null 2>&1 || true
   fi
 fi
+# macOS: remove the app icons synced from the VM
+if [ "$DISTRO" = "macos" ]; then
+  for app in "$USER_HOME"/Applications/*.app; do
+    [ -d "$app" ] || continue
+    if [ -f "$app/Contents/Resources/usbipmgr-vm-app" ]; then
+      rm -rf "$app"
+    fi
+  done
+fi
 if [ -e "/usr/local/lib/$PKG" ] || [ -e "/usr/local/bin/$PKG" ] || [ -e "/usr/local/bin/$PKG-gui" ]; then
   $SUDO rm -rf "/usr/local/lib/$PKG"
   $SUDO rm -f "/usr/local/bin/$PKG" "/usr/local/bin/$PKG-gui" \

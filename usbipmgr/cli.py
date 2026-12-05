@@ -131,6 +131,21 @@ def cmd_ports(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_apps(args: argparse.Namespace) -> int:
+    if not core.IS_MACOS:
+        print("error: 'usbipmgr apps' works on macOS only", file=sys.stderr)
+        return 1
+    result = core.sync_vm_apps()
+    created = result.get("created", [])
+    removed = result.get("removed", [])
+    print(f"App icons: {len(created)} up to date")
+    for name in created:
+        print(f"  {name}")
+    for name in removed:
+        print(f"  removed: {name}")
+    return 0
+
+
 def cmd_gui(args: argparse.Namespace) -> int:
     try:
         from .gui import main as gui_main
@@ -181,6 +196,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ports", help="show currently attached devices")
     p.set_defaults(func=cmd_ports)
+
+    p = sub.add_parser("apps", help="create macOS icons for programs installed in the VM")
+    p.set_defaults(func=cmd_apps)
 
     p = sub.add_parser("gui", help="launch the graphical client")
     p.set_defaults(func=cmd_gui)

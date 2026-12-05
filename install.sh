@@ -447,6 +447,10 @@ macos_lima_install() {
   WITH_USBIP_MACOS=0
   macos_deps
   fallback_install
+  # xauth lets graphical programs run over X11; then create their macOS icons.
+  limactl shell "$LIMA_INSTANCE" -- bash -lc 'sudo apt-get install -y -qq xauth' \
+    >/dev/null 2>&1 || true
+  "$HOME/.local/bin/$PKG" apps >/dev/null 2>&1 || true
 }
 
 macos_lima_notes() {
@@ -457,6 +461,8 @@ macos_lima_notes() {
     "$C_GREEN" "$C_RESET"
   printf '    - shell: %slimactl shell %s%s; the Mac home is shared at %s/machome%s\n' \
     "$C_GREEN" "$LIMA_INSTANCE" "$C_RESET" "$C_CYAN" "$C_RESET"
+  printf '    - GUI apps from the VM: %susbipmgr apps%s refreshes their icons (XQuartz for windows)\n' \
+    "$C_GREEN" "$C_RESET"
   printf '    - attaching works without disabling SIP\n'
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;

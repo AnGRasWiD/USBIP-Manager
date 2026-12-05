@@ -154,6 +154,13 @@ A complete example - a scanner app with the manufacturer's driver:
    > down to nothing. A full A4 page takes about half a minute (the vendor
    > driver runs through emulation on Apple Silicon), so 150-300 dpi is a
    > good choice.
+
+   > **Scanner hangs after the first page?** Some Brother backends default
+   > the scan source to the document feeder (ADF) even on flatbed-only
+   > models - the app then waits forever for the next sheet. Set the source
+   > to **FlatBed** (XSane has such a selector) or scan from the command
+   > line:
+   > `limactl shell usbipmgr -- scanimage --source FlatBed --resolution 300 --format=png > ~/Downloads/scan.png`
 6. Use it. Command-line tools can write straight to your Mac home folder:
    `scanimage --format=png > /machome/Downloads/scan.png`.
    Graphical programs need a screen on the Mac; the simplest way is XQuartz:

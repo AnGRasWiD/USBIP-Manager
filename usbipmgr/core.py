@@ -662,7 +662,7 @@ def _make_icns(data: bytes, suffix: str, dest: Path) -> bool:
         return False
 
 
-_SCANNER_PROGRAMS = ("simple-scan", "xsane", "skanlite", "scanimage")
+_SCANNER_PROGRAMS = ("simple-scan", "xsane", "skanlite", "gscan2pdf", "scanimage")
 
 
 def sync_vm_apps(applications_dir: Path | None = None) -> dict:

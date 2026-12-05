@@ -13,6 +13,7 @@
 #   ./install.sh --native           # macOS: host install (usbip-macos engine)
 #   ./install.sh --distro alpine    # macOS: Lima VM distro (debian default)
 #   ./install.sh --no-usbip-macos   # macOS: skip building the attach engine
+#   ./install.sh --no-scanner       # macOS: skip the scanner setup in the VM
 #   sudo ./install.sh               # also works (build is dropped to the user)
 #
 set -euo pipefail
@@ -26,6 +27,7 @@ PREFIX=""
 UNINSTALL=0
 GUI_INSTALLED=1
 WITH_USBIP_MACOS=1
+WITH_SCANNER=1
 USBIP_MACOS_ENGINE=""
 MACOS_MODE="lima"
 LIMA_DISTRO="debian"
@@ -78,9 +80,10 @@ while [ $# -gt 0 ]; do
     --system)    MODE="fallback"; PREFIX="/usr/local" ;;
     --prefix)    MODE="fallback"; PREFIX="${2:?missing value for --prefix}"; shift ;;
     --no-usbip-macos) WITH_USBIP_MACOS=0 ;;
+    --no-scanner) WITH_SCANNER=0 ;;
     --native)    MACOS_MODE="native" ;;
     --distro)    LIMA_DISTRO="${2:?missing value for --distro}"; shift ;;
-    -h|--help)   sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -465,11 +468,47 @@ EOF
     || warn "could not schedule the hourly app-icon refresh"
 }
 
+# The scanner program and every fix it needs inside the VM. The vendor driver
+# itself is NOT installed here - install it yourself from its own installer
+# (see the README). Skipped with --no-scanner.
+macos_lima_scanner() {
+  if [ "$WITH_SCANNER" != 1 ]; then
+    log "Skipping the scanner setup (--no-scanner)"
+    return
+  fi
+  log "Setting up scanning in the VM (this takes a few minutes)"
+  limactl shell "$LIMA_INSTANCE" -- sudo bash -s <<'VMSCRIPT' \
+    || warn "could not finish the scanner setup - you can re-run ./install.sh"
+set -e
+export DEBIAN_FRONTEND=noninteractive
+# 32-bit support: the vendor scanner drivers are usually i386-only.
+dpkg --add-architecture i386
+apt-get update -qq
+apt-get install -y -qq qemu-user-static binfmt-support gscan2pdf \
+  sane-utils:i386 gnome-themes-extra >/dev/null
+# English locale (gscan2pdf warns about unknown locales).
+sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen >/dev/null
+grep -q '^LANG=en_US.UTF-8' /etc/environment || echo 'LANG=en_US.UTF-8' >> /etc/environment
+# Bridge: the native SANE cannot load the 32-bit vendor driver, so the 32-bit
+# saned shares the scanner and the native apps reach it over the network.
+sed -i 's/^#net$/net/' /etc/sane.d/dll.conf
+grep -qx localhost /etc/sane.d/net.conf || echo localhost >> /etc/sane.d/net.conf
+systemctl enable --now saned.socket >/dev/null 2>&1 || true
+VMSCRIPT
+  # Dark theme for the GTK apps in the machine (needs the user session bus).
+  limactl shell "$LIMA_INSTANCE" -- bash -lc \
+    'gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark' \
+    >/dev/null 2>&1 || true
+  log "Scanning is ready (gscan2pdf is installed in the machine)"
+}
+
 macos_lima_install() {
   macos_lima_ensure || return 1
   macos_lima_vm || return 1
   macos_lima_provision || return 1
   macos_lima_kernel || warn "the VM cannot attach devices yet - re-run ./install.sh"
+  macos_lima_scanner
   # The host side: CLI + GTK GUI + app bundle + menu bar icon. Attaching is
   # routed to the VM by usbipmgr itself, so the usbip-macos engine is skipped.
   WITH_USBIP_MACOS=0
@@ -492,6 +531,10 @@ macos_lima_notes() {
     "$C_GREEN" "$LIMA_INSTANCE" "$C_RESET" "$C_CYAN" "$C_RESET"
   printf '    - GUI apps from the VM: %susbipmgr apps%s refreshes their icons hourly (XQuartz for windows)\n' \
     "$C_GREEN" "$C_RESET"
+  if [ "$WITH_SCANNER" = 1 ]; then
+    printf '    - scanning: %sgscan2pdf%s is set up in the machine (install your driver, see the README)\n' \
+      "$C_GREEN" "$C_RESET"
+  fi
   printf '    - attaching works without disabling SIP\n'
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;

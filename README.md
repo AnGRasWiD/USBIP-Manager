@@ -71,6 +71,10 @@ Linux machine this driver is completely normal, so everything simply works.
 The machine can also see your Mac home folder, so sharing files is easy.
 
 **You do not have to change anything in macOS** - no SIP disabling, nothing.
+Everything is installed and configured automatically, because that is the
+whole point of this project: **using printers and scanners attached to a
+remote Linux machine (for example a Raspberry Pi print server) from a Mac**.
+If you do not want the scanner part, use `./install.sh --no-scanner`.
 
 ```bash
 ./install.sh
@@ -84,7 +88,12 @@ Step by step, the installer:
    almost every program works on Debian and it is nice and light,
 3. installs USBIP Manager inside that machine,
 4. puts the **USBIP Manager** app on your Mac (Launchpad, Spotlight or
-   `~/Applications`) and adds the little plug icon to the menu bar.
+   `~/Applications`) and adds the little plug icon to the menu bar,
+5. sets up the scanner program **gscan2pdf** in the machine with all its
+   fixes (dark theme, English locale, 32-bit support and the bridge that
+   lets it use 32-bit vendor drivers). The driver itself is model-specific
+   and is **not** installed for you - see "Installing your own programs"
+   below.
 
 After that you have:
 
@@ -109,6 +118,7 @@ Debian is the default. If you would rather have Fedora, Alpine or Arch:
 
 ```bash
 ./install.sh --distro fedora     # or: alpine, arch
+./install.sh --no-scanner        # skip the scanner program and its setup
 ```
 
 There can only be one machine at a time. To switch, first remove the old one
@@ -120,57 +130,43 @@ Once a device is attached (the "Connect" button in the app, or
 `usbipmgr connect <server>`), it appears inside the Linux machine - so any
 program you install there can use it.
 
-A complete example - a scanner app with the manufacturer's driver:
+A complete example - a scanner with the manufacturer's driver:
 
 1. Attach the device: click "Connect" in the app (or run
    `usbipmgr connect rpi`).
 2. Open a terminal inside the Linux machine: `limactl shell usbipmgr`.
-3. Install the app:
-   `sudo apt update && sudo apt install simple-scan sane-utils`.
-4. Install the driver you downloaded: your Mac's Downloads folder is at
-   `/machome/Downloads` inside the machine, so for example:
-   `sudo apt install /machome/Downloads/brother-scanner.deb`.
-   The driver has to be a **Linux** package, and on Apple Silicon it has to be
-   for **arm64 / aarch64** - macOS drivers or Intel-Linux drivers will not
-   work in the machine.
-5. Check that the device is seen: `scanimage -L` (for a printer: `lsusb`,
-   `lpstat -p`).
+3. Install the driver you downloaded: your Mac's Downloads folder is at
+   `/machome/Downloads` inside the machine. Brother's "Driver Install Tool"
+   works like this (answer its questions; when it asks for the model name,
+   type it - for example `DCPJ100`):
 
-   > **Old 32-bit drivers on Apple Silicon:** some vendor packages (for
-   > example, the Brother drivers for older printers and scanners) are 32-bit
-   > only. The machine can still run them - enable 32-bit packages and
-   > emulation once:
-   > `sudo dpkg --add-architecture i386 && sudo apt install qemu-user-static binfmt-support`
-   > - then install the `.i386.deb` files (or the 32-bit program) normally.
+   ```bash
+   cd /tmp && tar xf /machome/Downloads/linux-brprinter-installer-*.gz
+   sudo bash linux-brprinter-installer-* DCPJ100
+   ```
+
+   A plain package works too:
+   `sudo apt install /machome/Downloads/<driver>.deb`. The driver has to be a
+   **Linux** package; 32-bit-only drivers are fine, because the installer
+   already enabled 32-bit support and emulation.
+4. Check that the device is seen: `scanimage -L` (for a printer: `lsusb`,
+   `lpstat -p`).
+5. Scan with **gscan2pdf** - the installer put it in Launchpad with a macOS
+   icon. In its scan dialog pick the scanner, set **Source** to **FlatBed**
+   and the page size to **A4**, then Scan. A full A4 page takes about half a
+   minute (the vendor driver runs through emulation on Apple Silicon), so
+   150-300 dpi is a good choice. From the command line a scan can be written
+   straight to your Mac:
+
+   ```bash
+   limactl shell usbipmgr -- scanimage --source FlatBed --resolution 300 --format=png > ~/Downloads/scan.png
+   ```
 
    > **Scanner hangs after an interrupted scan?** Some vendor drivers (for
    > example Brother's) leave a stuck lock behind when a scan is interrupted,
-   > and every following scan waits on it forever. Re-attaching the device
-   > (`usbipmgr connect <server>`) clears it, and the scanner icon created by
-   > `usbipmgr apps` clears it automatically every time you open it.
-
-   > **Scanner tip:** set the page size in the scanner app to **A4**
-   > explicitly - the automatic page-size detection can crop a blank page
-   > down to nothing. A full A4 page takes about half a minute (the vendor
-   > driver runs through emulation on Apple Silicon), so 150-300 dpi is a
-   > good choice.
-
-   > **Scanner hangs after the first page?** Some Brother backends default
-   > the scan source to the document feeder (ADF) even on flatbed-only
-   > models - the app then waits forever for the next sheet. Set the source
-   > to **FlatBed** (XSane has such a selector) or scan from the command
-   > line:
-   > `limactl shell usbipmgr -- scanimage --source FlatBed --resolution 300 --format=png > ~/Downloads/scan.png`
-6. Use it. Command-line tools can write straight to your Mac home folder:
-   `scanimage --format=png > /machome/Downloads/scan.png`.
-   Graphical programs need a screen on the Mac; the simplest way is XQuartz:
-   install it once (`brew install --cask xquartz`, then log out and back in)
-   and start the program over SSH (this needs `xauth` in the machine once:
-   `sudo apt install xauth`):
-
-   ```bash
-   ssh -F <(limactl show-ssh --format=config usbipmgr) -X lima-usbipmgr simple-scan
-   ```
+   > and every following scan waits on it forever. The gscan2pdf icon clears
+   > it automatically every time you open it; `usbipmgr connect <server>`
+   > clears it too.
 
 #### Program icons on the Mac
 

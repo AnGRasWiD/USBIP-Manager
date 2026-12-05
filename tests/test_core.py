@@ -162,15 +162,187 @@ class ProtocolDevlistTest(unittest.TestCase):
             devices = core.remote_devices("server.example")
         self.assertEqual(devices[0]["busid"], "1-1")
 
-    def test_attached_is_empty_on_macos_without_usbip(self):
+    def test_attached_is_empty_on_macos_without_backend(self):
         with mock.patch.object(core, "IS_MACOS", True), \
-             mock.patch.object(core, "usbip_bin", return_value=None):
+             mock.patch.object(core, "macos_backend", return_value=None):
             self.assertEqual(core.attached(), [])
 
     def test_ensure_vhci_refuses_on_macos(self):
         with mock.patch.object(core, "IS_MACOS", True):
             with self.assertRaises(core.UsbipError):
                 core.ensure_vhci()
+
+
+class MacAttachTest(unittest.TestCase):
+    """Attaching on macOS through the usbip-macos engine."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = core.Path(self.tmp.name) / "state"
+        self.state.mkdir()
+        patch = mock.patch.object(core, "_USBIP_MACOS_STATE", self.state)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _record(self, name, pid, **overrides):
+        data = {"pid": pid, "host": "server.example", "port": 3240,
+                "busid": "1-1.2.1", "name": "USB printer", "id": "1234:5678"}
+        data.update(overrides)
+        (self.state / name).write_text(core.json.dumps(data))
+
+    @staticmethod
+    def _dead_pid() -> int:
+        proc = subprocess.Popen(["true"])
+        proc.wait()
+        return proc.pid
+
+    def test_pid_alive(self):
+        self.assertTrue(core._pid_alive(os.getpid()))
+        self.assertFalse(core._pid_alive(self._dead_pid()))
+
+    def test_attachments_read_live_and_drop_stale_records(self):
+        self._record("attach-live.json", os.getpid())
+        self._record("attach-dead.json", self._dead_pid())
+        entries = core._macos_attachments()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["host"], "server.example")
+        self.assertEqual(entries[0]["port"], str(os.getpid()))
+        self.assertEqual(entries[0]["name"], "USB printer")
+        self.assertFalse((self.state / "attach-dead.json").exists())
+
+    def test_attach_requires_engine(self):
+        with mock.patch.object(core, "usbip_macos_bin", return_value=None):
+            with self.assertRaises(core.UsbipError):
+                core._macos_attach("server.example", "1-1.2.1", 3240)
+
+    def test_attach_asks_for_admin_and_records_the_attachment(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            self._record("attach-x.json", os.getpid())  # what the root helper does
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(core, "usbip_macos_bin", return_value="/opt/engine/usbip-macos"), \
+             mock.patch.object(core, "remote_devices", return_value=[
+                 {"busid": "1-1.2.1", "name": "USB printer", "id": "1234:5678"}]), \
+             mock.patch.object(core, "run", side_effect=fake_run):
+            port = core._macos_attach("server.example", "1-1.2.1", 3240)
+
+        self.assertEqual(port, str(os.getpid()))
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[0], "osascript")
+        self.assertIn("administrator privileges", cmd[2])
+        payload = cmd[2].split("echo ", 1)[1].split(" |", 1)[0]
+        script = core.base64.b64decode(payload).decode("utf-8")
+        self.assertIn("/opt/engine/usbip-macos", script)
+        self.assertIn("-r server.example", script)
+        self.assertIn("--busid 1-1.2.1", script)
+
+    def test_attach_rejects_unsafe_values(self):
+        with mock.patch.object(core, "usbip_macos_bin", return_value="/opt/engine/usbip-macos"):
+            with self.assertRaises(core.UsbipError):
+                core._macos_attach("server.example; rm -rf /", "1-1.2.1", 3240)
+
+    def test_detach_without_record_does_nothing(self):
+        with mock.patch.object(core, "run", side_effect=AssertionError("no admin call")):
+            core._macos_detach("424242")
+
+    def test_detach_kills_the_engine_as_root(self):
+        self._record("attach-live.json", os.getpid())
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(core, "run", side_effect=fake_run):
+            core._macos_detach(str(os.getpid()))
+        self.assertEqual(seen["cmd"][0], "osascript")
+        payload = seen["cmd"][2].split("echo ", 1)[1].split(" |", 1)[0]
+        script = core.base64.b64decode(payload).decode("utf-8")
+        self.assertIn(f"kill -TERM {os.getpid()}", script)
+
+
+class MacLimaTest(unittest.TestCase):
+    """macOS: attaching through the Lima VM (the default install)."""
+
+    PORT_OUTPUT = (
+        "Port 00: <Port in Use> at High Speed(480Mbps)\n"
+        "       Demo Printer (1234:5678)\n"
+        "       5-1 -> usbip://server.example:3240/1-1.2.1\n"
+    )
+
+    def test_macos_backend_prefers_lima(self):
+        with mock.patch.object(core, "IS_MACOS", True), \
+             mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+             mock.patch.object(core, "usbip_macos_bin", return_value="/x"):
+            self.assertEqual(core.macos_backend(), "lima")
+
+    def test_macos_backend_falls_back_to_the_engine(self):
+        with mock.patch.object(core, "IS_MACOS", True), \
+             mock.patch.object(core, "lima_instance", return_value=None), \
+             mock.patch.object(core, "usbip_macos_bin", return_value="/x"):
+            self.assertEqual(core.macos_backend(), "usbip-macos")
+
+    def test_lima_instance_detects_the_vm_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = mock.patch.dict(os.environ, {"LIMA_HOME": tmp})
+            env.start()
+            self.addCleanup(env.stop)
+            with mock.patch.object(core, "IS_MACOS", True), \
+                 mock.patch.object(core, "_limactl_bin", return_value="/opt/homebrew/bin/limactl"):
+                self.assertIsNone(core.lima_instance())
+                (core.Path(tmp) / "usbipmgr").mkdir()
+                self.assertEqual(core.lima_instance(), "usbipmgr")
+
+    def test_lima_attach_runs_limactl_and_parses_ports(self):
+        seen = {"attached": False, "attach_cmd": None}
+
+        def fake_run(cmd, **kwargs):
+            if "attach" in cmd:
+                seen["attached"] = True
+                seen["attach_cmd"] = cmd
+            out = self.PORT_OUTPUT if (seen["attached"] and "port" in cmd) else ""
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        with mock.patch.object(core, "_limactl_bin", return_value="/opt/homebrew/bin/limactl"), \
+             mock.patch.object(core, "run", side_effect=fake_run):
+            port = core._lima_attach("server.example", "1-1.2.1", 3240)
+
+        self.assertEqual(port, "00")
+        self.assertEqual(
+            seen["attach_cmd"][:7],
+            ["/opt/homebrew/bin/limactl", "shell", "usbipmgr", "--", "sudo", "usbip", "attach"],
+        )
+        self.assertIn("server.example", seen["attach_cmd"])
+
+    def test_lima_detach_runs_limactl(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(core, "_limactl_bin", return_value="/opt/homebrew/bin/limactl"), \
+             mock.patch.object(core, "run", side_effect=fake_run):
+            core._lima_detach("00")
+
+        self.assertIn("detach", seen["cmd"])
+        self.assertIn("-p", seen["cmd"])
+
+    def test_lima_attached_parses_port_output(self):
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, self.PORT_OUTPUT, "")
+
+        with mock.patch.object(core, "_limactl_bin", return_value="/opt/homebrew/bin/limactl"), \
+             mock.patch.object(core, "run", side_effect=fake_run):
+            ports = core._lima_attached()
+
+        self.assertEqual(len(ports), 1)
+        self.assertEqual(ports[0]["port"], "00")
+        self.assertEqual(ports[0]["host"], "server.example")
 
 
 if __name__ == "__main__":

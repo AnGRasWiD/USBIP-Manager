@@ -6,9 +6,11 @@ GTK4 GUI use it and it runs on any distribution with Python 3.8+.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -20,6 +22,7 @@ from pathlib import Path
 APP = "usbipmgr"
 DEFAULT_PORT = 3240
 IS_MACOS = sys.platform == "darwin"
+LIMA_INSTANCE = "usbipmgr"
 
 _DEVNULL = subprocess.DEVNULL
 
@@ -278,6 +281,238 @@ def remote_devices(host: str, timeout: int = 20, port: int | None = None) -> lis
 
 
 # --------------------------------------------------------------------------
+# macOS: attaching through the usbip-macos engine (built by the installer)
+# --------------------------------------------------------------------------
+_USBIP_MACOS_STATE = Path("/var/run/usbipmgr")
+_SAFE_HOST = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+_SAFE_BUSID = re.compile(r"^[A-Za-z0-9.\-]+$")
+
+
+def usbip_macos_bin() -> str | None:
+    """Path to the usbip-macos engine (macOS attach), if available."""
+    here = Path(__file__).resolve().parent
+    candidates = (
+        here.parent / "usbip-macos",  # installed next to the package dir
+        Path.home() / ".local" / "bin" / "usbip-macos",
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return shutil.which("usbip-macos")
+
+
+def _limactl_bin() -> str | None:
+    found = shutil.which("limactl")
+    if found:
+        return found
+    # A GUI app started from Finder has a minimal PATH.
+    for candidate in ("/opt/homebrew/bin/limactl", "/usr/local/bin/limactl",
+                      "/opt/local/bin/limactl"):
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def lima_instance() -> str | None:
+    """Name of the Lima VM the installer created, if it exists."""
+    if not IS_MACOS or _limactl_bin() is None:
+        return None
+    home = Path(os.environ.get("LIMA_HOME") or (Path.home() / ".lima"))
+    return LIMA_INSTANCE if (home / LIMA_INSTANCE).is_dir() else None
+
+
+def macos_backend() -> str | None:
+    """How attaching works on this Mac: 'lima', 'usbip-macos' or None."""
+    if not IS_MACOS:
+        return None
+    if lima_instance() is not None:
+        return "lima"
+    if usbip_macos_bin() is not None:
+        return "usbip-macos"
+    return None
+
+
+def _lima_run(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
+    limactl = _limactl_bin()
+    if limactl is None:
+        raise UsbipError("limactl not found - re-run ./install.sh to set up the VM")
+    return run([limactl, "shell", LIMA_INSTANCE, "--"] + args, timeout=timeout)
+
+
+def _lima_attached() -> list[dict]:
+    proc = _lima_run(["sudo", "usbip", "port"], timeout=90)
+    if proc.returncode != 0:
+        raise UsbipError((proc.stderr or proc.stdout).strip() or "cannot list the VM's ports")
+    return _parse_ports(proc.stdout)
+
+
+def _lima_attach(host: str, busid: str, port: int) -> str:
+    for entry in _lima_attached():
+        if entry.get("host") == host and entry.get("busid") == busid:
+            return entry["port"]
+    proc = _lima_run(["sudo", "usbip", "attach", "-r", host, "-b", busid], timeout=120)
+    if proc.returncode != 0:
+        raise UsbipError((proc.stderr or proc.stdout).strip() or "could not attach in the VM")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for entry in _lima_attached():
+            if entry.get("host") == host and entry.get("busid") == busid:
+                return entry["port"]
+        time.sleep(0.3)
+    return "?"
+
+
+def _lima_detach(port: str) -> None:
+    proc = _lima_run(["sudo", "usbip", "detach", "-p", str(port)], timeout=90)
+    if proc.returncode != 0:
+        raise UsbipError((proc.stderr or proc.stdout).strip() or "could not detach in the VM")
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, just owned by root
+    except OSError:
+        return False
+    return True
+
+
+def _macos_attachments() -> list[dict]:
+    """Read the attachment records written by the root helper (one per device)."""
+    attachments = []
+    try:
+        files = sorted(_USBIP_MACOS_STATE.glob("attach-*.json"))
+    except OSError:
+        return []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = data.get("pid")
+        if not isinstance(pid, int) or not _pid_alive(pid):
+            try:
+                path.unlink()  # stale record (the engine is gone)
+            except OSError:
+                pass
+            continue
+        attachments.append(
+            {
+                "port": str(pid),
+                "state": "in use",
+                "name": data.get("name") or "USB device",
+                "id": data.get("id"),
+                "host": data.get("host"),
+                "busid": data.get("busid"),
+            }
+        )
+    return attachments
+
+
+def _run_admin(script: str, timeout: int = 300) -> subprocess.CompletedProcess:
+    """Run a shell script as root via the standard macOS password dialog."""
+    payload = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    applescript = (
+        'do shell script "echo ' + payload + ' | base64 -d | /bin/sh"'
+        " with administrator privileges"
+    )
+    return run(["osascript", "-e", applescript], timeout=timeout)
+
+
+def _log_tail(path: str, lines: int = 3) -> str:
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return " | ".join(text.splitlines()[-lines:])
+
+
+def _record_key(host: str, port: int, busid: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", f"{host}_{port}_{busid}")
+
+
+def _macos_attach(host: str, busid: str, port: int) -> str:
+    engine = usbip_macos_bin()
+    if engine is None:
+        raise UsbipError(
+            "no attach backend is installed - re-run ./install.sh (Lima VM) "
+            "or ./install.sh --native (usbip-macos engine)"
+        )
+    if not _SAFE_HOST.match(host) or not _SAFE_BUSID.match(busid):
+        raise UsbipError("invalid host or busid")
+    for entry in _macos_attachments():
+        if entry.get("host") == host and entry.get("busid") == busid:
+            return entry["port"]
+    name, dev_id = "USB device", ""
+    try:
+        for dev in remote_devices(host, port=port):
+            if dev["busid"] == busid:
+                name, dev_id = dev["name"], dev["id"]
+                break
+    except UsbipError:
+        pass
+    key = _record_key(host, port, busid)
+    log_file = str(_USBIP_MACOS_STATE / f"attach-{key}.log")
+    record_file = str(_USBIP_MACOS_STATE / f"attach-{key}.json")
+    blob = json.dumps(
+        {"pid": "__PID__", "host": host, "port": port, "busid": busid,
+         "name": name, "id": dev_id}
+    )
+    prefix, suffix = blob.split('"__PID__"')
+    script = (
+        f"mkdir -p {_USBIP_MACOS_STATE} && chown {os.getuid()} {_USBIP_MACOS_STATE} "
+        f"&& chmod 755 {_USBIP_MACOS_STATE}; "
+        f"nohup {shlex.quote(engine)} -r {shlex.quote(host)} -p {int(port)} "
+        f"attach --busid {shlex.quote(busid)} >{shlex.quote(log_file)} 2>&1 </dev/null & "
+        f'pid=$!; printf \'%s\' {shlex.quote(prefix)} "$pid" {shlex.quote(suffix)} '
+        f"> {shlex.quote(record_file)}; "
+        f"chmod 644 {shlex.quote(record_file)} {shlex.quote(log_file)} 2>/dev/null; "
+        f"sleep 1; kill -0 $pid"
+    )
+    result = _run_admin(script)
+    if result.returncode != 0:
+        tail = _log_tail(log_file)
+        detail = tail or (result.stderr or result.stdout).strip()
+        message = "could not attach via usbip-macos"
+        if detail:
+            message += f": {detail}"
+        raise UsbipError(
+            message + " (attaching on macOS needs SIP disabled - see the README)"
+        )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for entry in _macos_attachments():
+            if entry.get("host") == host and entry.get("busid") == busid:
+                return entry["port"]
+        time.sleep(0.3)
+    raise UsbipError("usbip-macos started but no attachment appeared")
+
+
+def _macos_detach(port: str) -> None:
+    if not port.isdigit():
+        raise UsbipError("not a macOS attachment")
+    pid = int(port)
+    record = None
+    for path in _USBIP_MACOS_STATE.glob("attach-*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("pid") == pid:
+            record = path
+            break
+    if record is None:
+        return  # already gone
+    script = f"kill -TERM {pid} 2>/dev/null; rm -f {shlex.quote(str(record))}; true"
+    result = _run_admin(script, timeout=120)
+    if result.returncode != 0:
+        raise UsbipError("could not detach (admin prompt cancelled?)")
+
+
+# --------------------------------------------------------------------------
 # Attached devices:  usbip port  (needs root to see host/busid)
 # --------------------------------------------------------------------------
 _PORT_RE = re.compile(r"^Port (\d+):\s*(.*)$")
@@ -285,14 +520,11 @@ _URL_RE = re.compile(r"usbip://([^:/\s]+):(\d+)/(\S+)")
 _VIDPID_RE = re.compile(r"^(.*?)\s*\(([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\)\s*$")
 
 
-def attached() -> list[dict]:
-    """Return the currently imported (attached) devices."""
-    if IS_MACOS and usbip_bin() is None:
-        return []  # no vhci-hcd on macOS: nothing can be attached locally
-    proc = run(["usbip", "port"], privileged=True, timeout=15)
+def _parse_ports(text: str) -> list[dict]:
+    """Parse the output of ``usbip port``."""
     result: list[dict] = []
     current: dict | None = None
-    for line in proc.stdout.splitlines():
+    for line in text.splitlines():
         match = _PORT_RE.match(line)
         if match:
             current = {
@@ -307,17 +539,30 @@ def attached() -> list[dict]:
             continue
         if current is None:
             continue
-        text = line.strip()
-        url = _URL_RE.search(text)
+        stripped = line.strip()
+        url = _URL_RE.search(stripped)
         if url:
             current["host"] = url.group(1)
             current["busid"] = url.group(3)
             continue
-        vid = _VIDPID_RE.match(text)
+        vid = _VIDPID_RE.match(stripped)
         if vid and current["id"] is None:
             current["name"] = vid.group(1).strip()
             current["id"] = vid.group(2).lower()
     return [p for p in result if p.get("id")]
+
+
+def attached() -> list[dict]:
+    """Return the currently imported (attached) devices."""
+    if IS_MACOS:
+        backend = macos_backend()
+        if backend == "lima":
+            return _lima_attached()
+        if backend == "usbip-macos":
+            return _macos_attachments()
+        return []
+    proc = run(["usbip", "port"], privileged=True, timeout=15)
+    return _parse_ports(proc.stdout)
 
 
 def attached_for(host: str) -> list[dict]:
@@ -335,9 +580,8 @@ def ensure_vhci() -> None:
     """Load the vhci-hcd module if it is missing."""
     if IS_MACOS:
         raise UsbipError(
-            "attaching is not supported on macOS: it has no vhci-hcd, so a "
-            "virtual USB host controller driver is needed (not provided by "
-            "usbipmgr) - check and list servers here, attach from Linux"
+            "macOS has no vhci-hcd: attach goes through the usbip-macos engine "
+            "(see the README)"
         )
     if vhci_present():
         return
@@ -349,11 +593,15 @@ def ensure_vhci() -> None:
         )
 
 
-def attach(host: str, busid: str) -> str:
-    """Attach a device. Returns the port number."""
-    for port in attached():
-        if port.get("host") == host and port.get("busid") == busid:
-            return port["port"]
+def attach(host: str, busid: str, port: int | None = None) -> str:
+    """Attach a device. Returns the port number (the PID on macOS)."""
+    if IS_MACOS:
+        if macos_backend() == "lima":
+            return _lima_attach(host, busid, int(port or DEFAULT_PORT))
+        return _macos_attach(host, busid, int(port or DEFAULT_PORT))
+    for entry in attached():
+        if entry.get("host") == host and entry.get("busid") == busid:
+            return entry["port"]
     ensure_vhci()
     proc = run(["usbip", "attach", "-r", host, "-b", busid], privileged=True, timeout=40)
     if proc.returncode != 0:
@@ -361,14 +609,18 @@ def attach(host: str, busid: str) -> str:
     # The port shows up in `usbip port` a moment after the command finishes.
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        for port in attached():
-            if port.get("host") == host and port.get("busid") == busid:
-                return port["port"]
+        for entry in attached():
+            if entry.get("host") == host and entry.get("busid") == busid:
+                return entry["port"]
         time.sleep(0.3)
     return "?"
 
 
 def detach(port: str) -> None:
+    if IS_MACOS:
+        if macos_backend() == "lima":
+            return _lima_detach(port)
+        return _macos_detach(port)
     proc = run(["usbip", "detach", "-p", str(port)], privileged=True, timeout=20)
     if proc.returncode != 0:
         raise UsbipError((proc.stderr or proc.stdout).strip() or "could not detach")

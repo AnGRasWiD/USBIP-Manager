@@ -4,12 +4,15 @@
 #
 # By default (auto): detect the distribution, install the required dependencies,
 # build the native package (deb / rpm / pkg.tar.zst / nix) and install it.
-# On macOS it installs into ~/.local (Homebrew provides the GUI dependencies).
+# On macOS it sets up a Lima VM (Debian) and installs the tool inside it.
 #
 #   ./install.sh                    # auto: deps + package + install
 #   ./install.sh --uninstall        # remove the installed package
 #   ./install.sh --fallback         # no package: copy files into ~/.local
 #   ./install.sh --fallback --prefix /usr/local
+#   ./install.sh --native           # macOS: host install (usbip-macos engine)
+#   ./install.sh --distro alpine    # macOS: Lima VM distro (debian default)
+#   ./install.sh --no-usbip-macos   # macOS: skip building the attach engine
 #   sudo ./install.sh               # also works (build is dropped to the user)
 #
 set -euo pipefail
@@ -22,6 +25,11 @@ MODE="auto"
 PREFIX=""
 UNINSTALL=0
 GUI_INSTALLED=1
+WITH_USBIP_MACOS=1
+USBIP_MACOS_ENGINE=""
+MACOS_MODE="lima"
+LIMA_DISTRO="debian"
+LIMA_INSTANCE="usbipmgr"
 
 # Colors (only when stdout is a terminal).
 if [ -t 1 ]; then
@@ -69,7 +77,10 @@ while [ $# -gt 0 ]; do
     --user)      MODE="fallback"; PREFIX="$HOME/.local" ;;
     --system)    MODE="fallback"; PREFIX="/usr/local" ;;
     --prefix)    MODE="fallback"; PREFIX="${2:?missing value for --prefix}"; shift ;;
-    -h|--help)   sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-usbip-macos) WITH_USBIP_MACOS=0 ;;
+    --native)    MACOS_MODE="native" ;;
+    --distro)    LIMA_DISTRO="${2:?missing value for --distro}"; shift ;;
+    -h|--help)   sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -124,6 +135,9 @@ fallback_install() {
   cp "$SRC"/$PKG/*.py "$appdir/$PKG/"
   if [ "$DISTRO" = "macos" ] && [ -f "$SRC/data/icons/$PKG-menubar.png" ]; then
     cp "$SRC/data/icons/$PKG-menubar.png" "$appdir/$PKG/"
+  fi
+  if [ "$DISTRO" = "macos" ]; then
+    macos_usbip_engine "$appdir/usbip-macos"
   fi
 
   cat > "$bindir/$PKG" <<EOF
@@ -314,9 +328,137 @@ nixos_build_install() {
 nixos_uninstall() { nixos_profile_remove; }
 
 # =================================== macOS ==================================
-# macOS has no usbip tools and no vhci-hcd. This installs the CLI (and the
-# GUI when Homebrew provides GTK4 + PyGObject) into ~/.local: servers can be
-# saved, checked and listed; attaching devices is Linux-only.
+# Default: a Lima VM (Debian) that shares the Mac home directory and runs the
+# tool inside it - attaching works there (the VM kernel has vhci-hcd), with no
+# SIP changes. --native installs on the host instead: the GTK GUI plus the
+# usbip-macos engine (attaching on the host needs SIP disabled).
+
+# --- Lima (default macOS mode) ---------------------------------------------
+macos_lima_ensure() {
+  if command -v limactl >/dev/null 2>&1; then
+    log "Lima already installed ($(limactl --version 2>/dev/null | head -1))"
+    return 0
+  fi
+  if command -v brew >/dev/null 2>&1; then
+    log "Installing Lima (Homebrew)"
+    brew install lima || { warn "could not install Lima"; return 1; }
+  elif command -v port >/dev/null 2>&1; then
+    log "Installing Lima (MacPorts)"
+    $SUDO port install lima || { warn "could not install Lima"; return 1; }
+  else
+    warn "Lima is not installed, and neither Homebrew nor MacPorts was found."
+    warn "Install one of them first and re-run this script:"
+    warn "  Homebrew  https://brew.sh          -> brew install lima"
+    warn "  MacPorts  https://www.macports.org -> sudo port install lima"
+    return 1
+  fi
+  command -v limactl >/dev/null 2>&1
+}
+
+macos_lima_vm() {
+  local distro="$LIMA_DISTRO"
+  case "$distro" in
+    arch) distro="archlinux" ;;  # the Lima template name
+  esac
+  if limactl list --quiet 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+    log "Lima VM '$LIMA_INSTANCE' already exists"
+  else
+    log "Creating the Lima VM '$LIMA_INSTANCE' ($distro) - this downloads an image"
+    limactl start --name="$LIMA_INSTANCE" --tty=false \
+      --set '.mounts = [{"location": "~", "writable": true}]' \
+      "template://$distro" || { warn "could not start the Lima VM"; return 1; }
+  fi
+  limactl list --quiet 2>/dev/null | grep -qx "$LIMA_INSTANCE"
+}
+
+macos_lima_provision() {
+  log "Installing usbipmgr inside the VM (this takes a few minutes)"
+  tar czf - -C "$SRC" --exclude .git . | \
+    limactl shell "$LIMA_INSTANCE" -- bash -lc '
+      set -e
+      rm -rf /tmp/usbipmgr-src
+      mkdir -p /tmp/usbipmgr-src
+      tar xzf - -C /tmp/usbipmgr-src
+      cd /tmp/usbipmgr-src
+      ./install.sh
+      rm -rf /tmp/usbipmgr-src
+    ' || { warn "could not install usbipmgr inside the VM"; return 1; }
+}
+
+macos_lima_kernel() {
+  # The Debian "cloud" kernel that Lima boots has no USB modules at all. The
+  # generic kernel ships vhci-hcd, so install it and drop the cloud kernels -
+  # then the generic one becomes the default and is booted.
+  if limactl shell "$LIMA_INSTANCE" -- bash -lc 'modinfo vhci-hcd >/dev/null 2>&1'; then
+    return 0
+  fi
+  log "vhci-hcd is missing in the VM - installing a kernel that has it"
+  case "$LIMA_DISTRO" in
+    debian)
+      local script
+      script="$(mktemp)"
+      cat > "$script" <<'VMSCRIPT'
+set -e
+arch="$(dpkg --print-architecture)"
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-image-$arch"
+cloud="$(dpkg-query -W -f='${Package}\n' 'linux-image-*cloud-*' 2>/dev/null | tr '\n' ' ')"
+if [ -n "$cloud" ]; then
+  sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq $cloud
+fi
+sudo update-grub >/dev/null 2>&1 || true
+VMSCRIPT
+      limactl shell "$LIMA_INSTANCE" -- sudo bash -s < "$script" \
+        || { warn "could not install the generic kernel"; rm -f "$script"; return 1; }
+      rm -f "$script"
+      log "Rebooting the VM to boot the new kernel"
+      limactl stop "$LIMA_INSTANCE" >/dev/null 2>&1 || true
+      limactl start "$LIMA_INSTANCE" --tty=false >/dev/null 2>&1 \
+        || { warn "could not restart the VM"; return 1; }
+      ;;
+    fedora)
+      limactl shell "$LIMA_INSTANCE" -- bash -lc 'sudo dnf install -y kernel-modules-extra' \
+        || { warn "could not install kernel-modules-extra"; return 1; }
+      ;;
+    *)
+      warn "vhci-hcd is missing in the VM - attaching may not work on this distro"
+      return 1
+      ;;
+  esac
+  limactl shell "$LIMA_INSTANCE" -- bash -lc 'sudo modprobe vhci-hcd && modinfo vhci-hcd | head -1' \
+    || { warn "vhci-hcd is still missing in the VM"; return 1; }
+}
+
+macos_lima_install() {
+  macos_lima_ensure || return 1
+  macos_lima_vm || return 1
+  macos_lima_provision || return 1
+  macos_lima_kernel || warn "the VM cannot attach devices yet - re-run ./install.sh"
+  # The host side: CLI + GTK GUI + app bundle + menu bar icon. Attaching is
+  # routed to the VM by usbipmgr itself, so the usbip-macos engine is skipped.
+  WITH_USBIP_MACOS=0
+  macos_deps
+  fallback_install
+}
+
+macos_lima_notes() {
+  log "macOS notes (Lima VM)"
+  printf '    - VM: %slima %s%s (%s) - attach/detach run inside it\n' \
+    "$C_CYAN" "$LIMA_INSTANCE" "$C_RESET" "$LIMA_DISTRO"
+  printf '    - CLI: %susbipmgr%s (connect / disconnect go through the VM)\n' \
+    "$C_GREEN" "$C_RESET"
+  printf '    - shell: %slimactl shell %s%s; the Mac home is shared there\n' \
+    "$C_GREEN" "$LIMA_INSTANCE" "$C_RESET"
+  printf '    - attaching works without disabling SIP\n'
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) warn "$HOME/.local/bin is not in PATH - add it: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+  esac
+}
+
+# --- native host install (--native) ----------------------------------------
+# Installs the CLI and (with Homebrew) the GTK GUI into ~/.local, plus the
+# usbip-macos engine for attaching. Attaching on the host needs SIP disabled.
 macos_gui_python() {
   local candidate
   for candidate in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.* \
@@ -364,6 +506,54 @@ macos_deps() {
         || warn "could not install PyObjC - the menu bar icon will be skipped"
     fi
   fi
+}
+
+# The attach engine for macOS: usbip-macos (CLI only, built from its source).
+# It is the only way to create a virtual USB host controller on macOS.
+macos_usbip_engine() {
+  local engine="$1"
+  if [ "$WITH_USBIP_MACOS" != 1 ]; then
+    log "Skipping the usbip-macos engine"
+    return
+  fi
+  if [ -x "$engine" ]; then
+    log "usbip-macos engine already built: $engine"
+    USBIP_MACOS_ENGINE="$engine"
+    return
+  fi
+  log "Building the usbip-macos engine (macOS attach; this takes a few minutes)"
+  local code
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+    https://api.github.com/repos/karstx/usbip-macos || true)"
+  if [ "$code" = "404" ]; then
+    warn "the usbip-macos project is no longer on GitHub (404) - skipping the attach engine; attaching will be unavailable"
+    return
+  fi
+  if ! command -v cargo >/dev/null 2>&1; then
+    if command -v brew >/dev/null 2>&1; then
+      log "Installing Rust (Homebrew)"
+      brew install rust \
+        || { warn "could not install Rust - skipping the usbip-macos engine"; return; }
+    else
+      warn "Rust (cargo) not found and no Homebrew - skipping the usbip-macos engine (attach will be unavailable)"
+      return
+    fi
+  fi
+  local build
+  build="$(mktemp -d)"
+  if ! git clone --depth 1 https://github.com/karstx/usbip-macos "$build/src" >/dev/null 2>&1; then
+    warn "could not clone usbip-macos - skipping the engine (attach will be unavailable)"
+    rm -rf "$build"
+    return
+  fi
+  if ( cd "$build/src" && cargo build --release </dev/null >/dev/null 2>&1 ); then
+    cp "$build/src/target/release/usbip-macos" "$engine" && chmod 0755 "$engine"
+    USBIP_MACOS_ENGINE="$engine"
+    log "usbip-macos engine installed: $engine"
+  else
+    warn "building usbip-macos failed - skipping the engine (attach will be unavailable)"
+  fi
+  rm -rf "$build"
 }
 
 macos_build_install() {
@@ -418,7 +608,11 @@ macos_notes() {
       printf '    - menu bar icon: a plug in the top bar (server list / Open / Quit)\n'
     fi
   fi
-  printf '    - no kernel module needed: macOS has no vhci-hcd, so attaching devices is Linux-only\n'
+  if [ -n "$USBIP_MACOS_ENGINE" ]; then
+    printf '    - attach engine: usbip-macos (attaching needs SIP disabled - see the README)\n'
+  else
+    printf '    - attach engine: not installed - attaching on macOS is unavailable\n'
+  fi
   printf '    - %scheck%s / %sdevices%s / %slist%s work without the usbip tool (built-in USB/IP client)\n' \
     "$C_GREEN" "$C_RESET" "$C_GREEN" "$C_RESET" "$C_GREEN" "$C_RESET"
   case ":$PATH:" in
@@ -504,13 +698,23 @@ elif [ "$D" = "unknown" ]; then
   warn "Unknown distribution - using fallback mode (copying files)."
   fallback_install
 elif [ "$D" = "macos" ]; then
-  macos_build_install
+  MACOS_VERSION="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
+  if [ "$MACOS_MODE" != "native" ] && [ "${MACOS_VERSION:-0}" -lt 13 ]; then
+    warn "Lima needs macOS 13 or newer - this Mac runs $(sw_vers -productVersion 2>/dev/null)."
+    warn "Falling back to --native (install on the host)."
+    MACOS_MODE="native"
+  fi
+  if [ "$MACOS_MODE" = "native" ]; then
+    macos_build_install
+  else
+    macos_lima_install || die "the Lima-based install failed - see the messages above (or use --native)"
+  fi
 else
   "${D}_build_install"
 fi
 
 if [ "$D" = "macos" ]; then
-  macos_notes
+  if [ "$MACOS_MODE" = "native" ]; then macos_notes; else macos_lima_notes; fi
 else
   ensure_usbip_stack
 fi

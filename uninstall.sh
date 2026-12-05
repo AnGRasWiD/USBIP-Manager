@@ -133,6 +133,21 @@ remove_fallback() {
 log "Removing fallback install files"
 remove_fallback "$USER_HOME/.local"
 rm -rf "$USER_HOME/Applications/USBIP Manager.app"
+# macOS: stop running usbip-macos attachments and clear their state
+if [ "$DISTRO" = "macos" ]; then
+  if pgrep -f "usbip-macos.*attach" >/dev/null 2>&1 || [ -d "/var/run/$PKG" ]; then
+    $SUDO pkill -TERM -f "usbip-macos.*attach" >/dev/null 2>&1 || true
+    $SUDO rm -rf "/var/run/$PKG"
+  fi
+fi
+# macOS: remove the Lima VM created by the installer
+if [ "$DISTRO" = "macos" ] && command -v limactl >/dev/null 2>&1; then
+  if limactl list --quiet 2>/dev/null | grep -qx "$PKG"; then
+    log "Removing the Lima VM '$PKG'"
+    limactl stop "$PKG" >/dev/null 2>&1 || true
+    limactl delete --force "$PKG" >/dev/null 2>&1 || true
+  fi
+fi
 if [ -e "/usr/local/lib/$PKG" ] || [ -e "/usr/local/bin/$PKG" ] || [ -e "/usr/local/bin/$PKG-gui" ]; then
   $SUDO rm -rf "/usr/local/lib/$PKG"
   $SUDO rm -f "/usr/local/bin/$PKG" "/usr/local/bin/$PKG-gui" \
@@ -159,7 +174,7 @@ command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$
 printf '\n%s==>%s %s%sDone - USBIP Manager removed.%s\n' \
   "$C_BLUE" "$C_RESET" "$C_GREEN" "$C_BOLD" "$C_RESET"
 if [ "$DISTRO" = "macos" ]; then
-  warn "Homebrew packages (python, gtk4, pygobject3) are left in place."
+  warn "Homebrew/MacPorts packages (python, gtk4, pygobject3, rust, lima) are left in place."
 else
   warn "System dependencies (usbip, gtk4, python3-gi) and the vhci-hcd module are left in place."
 fi

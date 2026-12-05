@@ -27,8 +27,9 @@ Two example servers, each with a device attached:
   or remove a server),
 - server reachability check,
 - view of the devices a server exports (e.g. a USB printer or storage device),
-- attach / detach a device (one click in the GUI, one command in the CLI;
-  Linux only - macOS has no `vhci-hcd`),
+- attach / detach a device (one click in the GUI, one command in the CLI; on
+  macOS through a Lima VM by default, or the usbip-macos engine with
+  `--native` - see the macOS section),
 - works without the `usbip` tool on macOS: `check`, `devices` and `list` use a
   small USB/IP client built into `usbipmgr`,
 - graphical client launched from the menu (the "USBIP Manager" entry),
@@ -60,37 +61,116 @@ user). To install without building a package (copies files into `~/.local`):
 
 ### macOS
 
-The same script detects macOS and installs the CLI into `~/.local/bin` (add
-`~/.local/bin` to your `PATH` if it is not there yet). When Homebrew is
-available it also installs the GUI dependencies (`gtk4`, `pygobject3`), the
-`usbipmgr-gui` command and a **USBIP Manager** app bundle in `~/Applications`
-(launchable from Finder, Spotlight or Launchpad). When possible it installs
-PyObjC (via pip) for a **menu bar icon** - a plug in the top bar with the
-server list, Open and Quit:
+On a Mac, USBIP Manager runs inside a small Linux machine that the installer
+sets up for you (using a tool called [Lima](https://lima-vm.io)). macOS itself
+does not allow USB/IP to work directly, but the little Linux machine can do it
+- and it can see your Mac home folder, so sharing files is easy.
+
+**You do not have to change anything in macOS** - no SIP disabling, nothing.
 
 ```bash
 ./install.sh
 ```
 
-macOS has no `vhci-hcd`, so **attaching devices is Linux-only**. On macOS the
-tool can save servers, check whether they are reachable and list the devices
-they export; `check`, `devices` and `list` work without the `usbip` tool (a
-small USB/IP client is built into `usbipmgr`). Actually attaching a device on
-macOS needs a client with a virtual USB host controller driver (e.g. the
-[usbip-macos](https://github.com/karstx/usbip-macos) project, which requires a
-special Apple entitlement or a disabled SIP) - `usbipmgr` does not provide one.
+Step by step, the installer:
 
-After installation:
+1. installs Lima (using Homebrew or MacPorts - if you have neither, it tells
+   you what to install first),
+2. creates a Linux machine named `usbipmgr` - **Debian by default**, because
+   almost every program works on Debian and it is nice and light,
+3. installs USBIP Manager inside that machine,
+4. puts the **USBIP Manager** app on your Mac (Launchpad, Spotlight or
+   `~/Applications`) and adds the little plug icon to the menu bar.
 
-- GUI: `usbipmgr-gui` (or the **USBIP Manager** icon in the menu on Linux),
-- CLI: `usbipmgr`.
+After that you have:
+
+- the app - open "USBIP Manager" like any other Mac app,
+- the command `usbipmgr` in the terminal (for example `usbipmgr connect rpi`),
+- the Linux machine itself - run `limactl shell usbipmgr` for a terminal
+  inside it. The machine has its own home folder (that is where its files and
+  the programs you install live), and your Mac home folder is shared into it
+  at `/Users/<you>` (read-write), so you can move files in and out easily.
+
+#### Prefer a different Linux?
+
+Debian is the default. If you would rather have Fedora, Alpine or Arch:
+
+```bash
+./install.sh --distro fedora     # or: alpine, arch
+```
+
+There can only be one machine at a time. To switch, first remove the old one
+(`./uninstall.sh`), then install again with the Linux you want.
+
+#### Installing your own programs (scanners, printers, anything)
+
+Once a device is attached (the "Connect" button in the app, or
+`usbipmgr connect <server>`), it appears inside the Linux machine - so any
+program you install there can use it.
+
+A complete example - a scanner app with the manufacturer's driver:
+
+1. Attach the device: click "Connect" in the app (or run
+   `usbipmgr connect rpi`).
+2. Open a terminal inside the Linux machine: `limactl shell usbipmgr`.
+3. Install the app:
+   `sudo apt update && sudo apt install simple-scan sane-utils`.
+4. Install the driver you downloaded: your Mac's Downloads folder is at
+   `/Users/<you>/Downloads` inside the machine, so for example:
+   `sudo apt install /Users/<you>/Downloads/brother-scanner.deb`.
+   The driver has to be a **Linux** package, and on Apple Silicon it has to be
+   for **arm64 / aarch64** - macOS drivers or Intel-Linux drivers will not
+   work in the machine.
+5. Check that the device is seen: `scanimage -L` (for a printer: `lsusb`,
+   `lpstat -p`).
+6. Use it. Command-line tools can write straight to your Mac home folder:
+   `scanimage --format=png > /Users/<you>/Downloads/scan.png`.
+   Graphical programs need a screen on the Mac; the simplest way is XQuartz:
+   install it once (`brew install --cask xquartz`, then log out and back in)
+   and start the program over SSH (this needs `xauth` in the machine once:
+   `sudo apt install xauth`):
+
+   ```bash
+   ssh -F <(limactl show-ssh --format=config usbipmgr) -X lima-usbipmgr simple-scan
+   ```
+
+#### Native host install (advanced)
+
+If you prefer everything on the Mac itself (`--native`): the GTK4 GUI, the
+app bundle, the menu bar icon and the
+[usbip-macos](https://github.com/karstx/usbip-macos) engine for attaching
+(CLI only - no second GUI; skip it with `--no-usbip-macos`):
+
+```bash
+./install.sh --native
+```
+
+> [!WARNING]
+> **Native attaching requires SIP disabled.** macOS only lets privileged code
+> create a virtual USB host controller, so `csrutil disable` is needed. That
+> lowers the system's security - do it consciously, and turn it back on when
+> you are done. This does **not** apply to the default Linux machine install.
+>
+> How to disable SIP:
+> 1. Reboot into Recovery - Apple Silicon: hold the power button until
+>    **Options** appears; Intel: hold **⌘R** while booting.
+> 2. Open **Utilities → Terminal** and run `csrutil disable`.
+> 3. Reboot. To re-enable later: the same steps with `csrutil enable`.
+
+Requirements: macOS 13+ and Homebrew or MacPorts (to install Lima). On older
+macOS the installer falls back to `--native`.
 
 ### Uninstall
 
 ```bash
-./uninstall.sh                 # removes the package, files and configuration
-./uninstall.sh --keep-config   # keeps ~/.config/usbipmgr (saved servers)
+./uninstall.sh                 # removes the program (keeps saved servers)
+./uninstall.sh --keep-config   # same as the default (kept for clarity)
+./uninstall.sh --purge         # removes everything, including the saved servers
 ```
+
+On macOS the default (Lima) install is removed together with its **Lima VM**
+(`limactl delete usbipmgr`); Lima itself and the Homebrew/MacPorts packages are
+left in place.
 
 ### Distribution packages (manual)
 
@@ -120,10 +200,10 @@ On NixOS, add it to your configuration (the flake lives in the project root):
 - `usbip` (Debian: `usbip`, Ubuntu/Zorin: `linux-tools-common`, Fedora/Arch: `usbip`)
 - for the GUI: `gtk4` + `python3-gi` (Debian: `python3-gi`, `gir1.2-gtk-4.0`;
   Fedora: `python3-gobject`, `gtk4`; Arch: `python-gobject`, `gtk4`)
-- on macOS: `python3` (Xcode command line tools or Homebrew); the `usbip` tool
-  is not needed for `check` / `devices` / `list`; for the GUI:
-  `brew install gtk4 pygobject3`; for the menu bar icon:
-  `pip install --user pyobjc-framework-Cocoa`
+- on macOS: [Lima](https://lima-vm.io) (installed by the script via Homebrew or
+  MacPorts) for the default Debian VM; with `--native`: `python3`, Homebrew
+  `gtk4` + `pygobject3` for the GUI, PyObjC for the menu bar icon and Rust to
+  build the usbip-macos engine
 
 ## CLI usage
 
@@ -148,12 +228,13 @@ device exported by the server.
 
 - Attaching/detaching needs root (Linux). The tool uses `sudo -n` (when
   passwordless), and falls back to `pkexec` (a password dialog).
-- The `vhci-hcd` kernel module is required (Linux). The program loads it
-  automatically (`modprobe vhci-hcd`); the installer installs
-  `linux-modules-extra` when needed and enables load-on-boot. macOS has no
-  `vhci-hcd`: there the tool manages servers and lists their devices, but
-  cannot attach them.
-- The GUI uses the dark GTK theme (`gtk-application-prefer-dark-theme`).
+- The `vhci-hcd` kernel module is required for attaching (Linux). The program
+  loads it automatically (`modprobe vhci-hcd`); the installer installs
+  `linux-modules-extra` when needed and enables load-on-boot. On macOS the
+  default install runs everything inside a Lima VM whose kernel has
+  `vhci-hcd`; the native mode uses the usbip-macos engine and needs SIP
+  disabled - see the macOS section.
+- The GUI uses the dark GTK theme.
 - No need to print a test page - after attaching, just check `lsusb` / `/dev/usb/lp*`.
 
 ## Testing

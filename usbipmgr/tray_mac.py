@@ -119,7 +119,7 @@ class TrayMac:
                 menu.addItem_(NSMenuItem.separatorItem())
                 continue
             item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                entry.get("label", ""), b"menuAction:", b""
+                entry.get("label", ""), b"menuAction:", ""
             )
             item.setTarget_(self._target)
             item.setTag_(index)
@@ -132,7 +132,7 @@ class TrayMac:
             index += 1
         menu.addItem_(NSMenuItem.separatorItem())
         for label, callback in (("Open USBIP Manager", self.on_open), ("Quit", self.on_quit)):
-            item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(label, b"menuAction:", b"")
+            item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(label, b"menuAction:", "")
             item.setTarget_(self._target)
             item.setTag_(index)
             self._callbacks[index] = callback

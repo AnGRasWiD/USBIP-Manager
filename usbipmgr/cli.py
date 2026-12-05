@@ -102,8 +102,12 @@ def cmd_connect(args: argparse.Namespace) -> int:
         print(f"{srv['host']} is unreachable", file=sys.stderr)
         return 1
     busid = core.resolve_busid(srv, args.busid)
-    port = core.attach(srv["host"], busid)
-    print(f"Attached {srv['name']} ({srv['host']}, busid {busid}) on port {port}")
+    port = core.attach(srv["host"], busid, port=int(srv.get("port") or core.DEFAULT_PORT))
+    if core.IS_MACOS:
+        where = "the Lima VM" if core.macos_backend() == "lima" else "usbip-macos"
+        print(f"Attached {srv['name']} ({srv['host']}, busid {busid}) via {where}")
+    else:
+        print(f"Attached {srv['name']} ({srv['host']}, busid {busid}) on port {port}")
     return 0
 
 

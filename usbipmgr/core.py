@@ -460,17 +460,19 @@ def _lima_detach(port: str) -> None:
 _VM_APP_MARKER = "usbipmgr-vm-app"
 
 _VM_APPS_SCRIPT = """\
-import configparser, glob, json
+import configparser, glob, json, os
+entries = {}
+for directory in ("/usr/share/applications", os.path.expanduser("~/.local/share/applications")):
+    for path in sorted(glob.glob(directory + "/*.desktop")):
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            cp.read(path, encoding="utf-8")
+        except Exception:
+            continue
+        if cp.has_section("Desktop Entry"):
+            entries[os.path.basename(path)] = cp["Desktop Entry"]  # user entries win
 apps = []
-for path in sorted(glob.glob("/usr/share/applications/*.desktop")):
-    cp = configparser.ConfigParser(interpolation=None, strict=False)
-    try:
-        cp.read(path, encoding="utf-8")
-    except Exception:
-        continue
-    if not cp.has_section("Desktop Entry"):
-        continue
-    entry = cp["Desktop Entry"]
+for entry in entries.values():
     if entry.get("Type") != "Application":
         continue
     if entry.get("NoDisplay", "").strip().lower() == "true":

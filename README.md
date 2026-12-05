@@ -1,8 +1,8 @@
 # USB/IP Manager
 
-A tiny **USB/IP** client for Linux: a small **graphical manager** (GTK4) with an
-application-menu icon, plus a **CLI** to remember servers and attach devices
-with a single command.
+A tiny **USB/IP** client for Linux and macOS: a small **graphical manager**
+(GTK4) with an application-menu icon, plus a **CLI** to remember servers and
+attach devices with a single command.
 
 Saved servers live in `~/.config/usbipmgr/servers.json`, shared by both the CLI
 and the GUI.
@@ -23,12 +23,19 @@ Two example servers, each with a device attached:
 
 ## Features
 
-- list of saved USB/IP servers (name + host),
+- list of saved USB/IP servers (name + host; the right-click menu can refresh
+  or remove a server),
 - server reachability check,
 - view of the devices a server exports (e.g. a USB printer or storage device),
-- attach / detach a device (one click in the GUI, one command in the CLI),
+- attach / detach a device (one click in the GUI, one command in the CLI;
+  Linux only - macOS has no `vhci-hcd`),
+- works without the `usbip` tool on macOS: `check`, `devices` and `list` use a
+  small USB/IP client built into `usbipmgr`,
 - graphical client launched from the menu (the "USBIP Manager" entry),
-- no Python dependencies beyond the standard library (the GUI uses the system GTK4).
+- dark GTK theme,
+- menu bar icon on macOS (server list / Open / Quit),
+- no Python dependencies beyond the standard library (the GUI uses the system
+  GTK4; the optional macOS menu bar icon uses PyObjC).
 
 ## Install
 
@@ -51,9 +58,31 @@ user). To install without building a package (copies files into `~/.local`):
 ./install.sh --fallback --prefix /usr/local
 ```
 
+### macOS
+
+The same script detects macOS and installs the CLI into `~/.local/bin` (add
+`~/.local/bin` to your `PATH` if it is not there yet). When Homebrew is
+available it also installs the GUI dependencies (`gtk4`, `pygobject3`), the
+`usbipmgr-gui` command and a **USBIP Manager** app bundle in `~/Applications`
+(launchable from Finder, Spotlight or Launchpad). When possible it installs
+PyObjC (via pip) for a **menu bar icon** - a plug in the top bar with the
+server list, Open and Quit:
+
+```bash
+./install.sh
+```
+
+macOS has no `vhci-hcd`, so **attaching devices is Linux-only**. On macOS the
+tool can save servers, check whether they are reachable and list the devices
+they export; `check`, `devices` and `list` work without the `usbip` tool (a
+small USB/IP client is built into `usbipmgr`). Actually attaching a device on
+macOS needs a client with a virtual USB host controller driver (e.g. the
+[usbip-macos](https://github.com/karstx/usbip-macos) project, which requires a
+special Apple entitlement or a disabled SIP) - `usbipmgr` does not provide one.
+
 After installation:
 
-- GUI: `usbipmgr-gui` (or the **USBIP Manager** icon in the menu),
+- GUI: `usbipmgr-gui` (or the **USBIP Manager** icon in the menu on Linux),
 - CLI: `usbipmgr`.
 
 ### Uninstall
@@ -91,6 +120,10 @@ On NixOS, add it to your configuration (the flake lives in the project root):
 - `usbip` (Debian: `usbip`, Ubuntu/Zorin: `linux-tools-common`, Fedora/Arch: `usbip`)
 - for the GUI: `gtk4` + `python3-gi` (Debian: `python3-gi`, `gir1.2-gtk-4.0`;
   Fedora: `python3-gobject`, `gtk4`; Arch: `python-gobject`, `gtk4`)
+- on macOS: `python3` (Xcode command line tools or Homebrew); the `usbip` tool
+  is not needed for `check` / `devices` / `list`; for the GUI:
+  `brew install gtk4 pygobject3`; for the menu bar icon:
+  `pip install --user pyobjc-framework-Cocoa`
 
 ## CLI usage
 
@@ -113,11 +146,14 @@ device exported by the server.
 
 ## Notes
 
-- Attaching/detaching needs root. The tool uses `sudo -n` (when passwordless),
-  and falls back to `pkexec` (a password dialog).
-- The `vhci-hcd` kernel module is required. The program loads it automatically
-  (`modprobe vhci-hcd`); the installer installs `linux-modules-extra` when needed
-  and enables load-on-boot.
+- Attaching/detaching needs root (Linux). The tool uses `sudo -n` (when
+  passwordless), and falls back to `pkexec` (a password dialog).
+- The `vhci-hcd` kernel module is required (Linux). The program loads it
+  automatically (`modprobe vhci-hcd`); the installer installs
+  `linux-modules-extra` when needed and enables load-on-boot. macOS has no
+  `vhci-hcd`: there the tool manages servers and lists their devices, but
+  cannot attach them.
+- The GUI uses the dark GTK theme (`gtk-application-prefer-dark-theme`).
 - No need to print a test page - after attaching, just check `lsusb` / `/dev/usb/lp*`.
 
 ## Testing

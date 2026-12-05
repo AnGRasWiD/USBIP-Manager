@@ -11,12 +11,15 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 APP = "usbipmgr"
 DEFAULT_PORT = 3240
+IS_MACOS = sys.platform == "darwin"
 
 _DEVNULL = subprocess.DEVNULL
 
@@ -163,13 +166,100 @@ def check_host(host: str, port: int = DEFAULT_PORT, timeout: float = 4.0) -> boo
 
 
 # --------------------------------------------------------------------------
-# Remote device list:  usbip list -r HOST
+# Remote device list:  usbip list -r HOST  (Linux)
+#                      OP_REQ_DEVLIST over TCP (macOS: no usbip tool exists)
 # --------------------------------------------------------------------------
 _DEV_RE = re.compile(r"^\s*(\S+):\s+(.*?)\s+\(([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\)\s*$")
 
+# USB/IP protocol (version 1.1.1) - the tiny part needed to list devices.
+USBIP_VERSION = 0x0111
+OP_REQ_DEVLIST = 0x8005
+OP_REP_DEVLIST = 0x0005
 
-def remote_devices(host: str, timeout: int = 20) -> list[dict]:
+_USBIP_HDR = struct.Struct("!HHI")
+# path[256] busid[32] busnum devnum speed idVendor idProduct bcdDevice
+# + 6 single-byte fields (class/subclass/protocol/config/bNumConfigs/bNumIfaces)
+_USBIP_DEVICE = struct.Struct("!256s32sIIIHHH6B")
+_USBIP_IFACE = struct.Struct("!BBBB")
+
+_CLASS_LABELS = {
+    0x01: "USB audio device",
+    0x02: "USB communications device",
+    0x03: "USB input device",
+    0x05: "USB physical device",
+    0x06: "USB imaging device",
+    0x07: "USB printer",
+    0x08: "USB mass storage device",
+    0x09: "USB hub",
+    0x0A: "USB CDC data device",
+    0x0B: "USB smart card reader",
+    0x0D: "USB content security device",
+    0x0E: "USB video device",
+    0x0F: "USB personal healthcare device",
+    0x10: "USB audio/video device",
+    0xDC: "USB diagnostic device",
+    0xE0: "USB wireless controller",
+    0xEF: "USB miscellaneous device",
+    0xFE: "USB application-specific device",
+    0xFF: "USB vendor-specific device",
+}
+
+
+def _class_label(classes) -> str:
+    for cls in classes:
+        label = _CLASS_LABELS.get(cls)
+        if label:
+            return label
+    return "USB device"
+
+
+def _device_entry(fields, interfaces: bytes) -> dict:
+    """Build a device dict from one decoded usbip_usb_device + its interfaces."""
+    busid = fields[1].split(b"\x00", 1)[0].decode("utf-8", "replace")
+    classes = [fields[8]] + list(interfaces[0::_USBIP_IFACE.size])
+    return {
+        "busid": busid,
+        "name": _class_label(classes),
+        "id": f"{fields[5]:04x}:{fields[6]:04x}",
+    }
+
+
+def _recv_exact(sock: socket.socket, size: int) -> bytes:
+    chunks = []
+    while size > 0:
+        chunk = sock.recv(size)
+        if not chunk:
+            raise UsbipError("the server closed the connection unexpectedly")
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
+def _protocol_devlist(host: str, port: int = DEFAULT_PORT, timeout: float = 20.0) -> list[dict]:
+    """List a server's exported devices with a built-in USB/IP client."""
+    request = _USBIP_HDR.pack(USBIP_VERSION, OP_REQ_DEVLIST, 0)
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(request)
+            _, reply, status = _USBIP_HDR.unpack(_recv_exact(sock, _USBIP_HDR.size))
+            if reply != OP_REP_DEVLIST or status != 0:
+                raise UsbipError(f"{host} answered with an error (status {status})")
+            (count,) = struct.unpack("!I", _recv_exact(sock, 4))
+            devices = []
+            for _ in range(count):
+                fields = _USBIP_DEVICE.unpack(_recv_exact(sock, _USBIP_DEVICE.size))
+                interfaces = _recv_exact(sock, _USBIP_IFACE.size * fields[13])
+                devices.append(_device_entry(fields, interfaces))
+    except OSError as exc:
+        raise UsbipError(f"cannot reach {host}:{port} ({exc})") from exc
+    return devices
+
+
+def remote_devices(host: str, timeout: int = 20, port: int | None = None) -> list[dict]:
     """Return the list of devices exported by the host."""
+    if IS_MACOS and usbip_bin() is None:
+        return _protocol_devlist(host, port or DEFAULT_PORT, float(timeout))
     proc = run(["usbip", "list", "-r", host], timeout=timeout)
     if proc.returncode != 0:
         raise UsbipError((proc.stderr or proc.stdout).strip() or f"cannot query {host}")
@@ -197,6 +287,8 @@ _VIDPID_RE = re.compile(r"^(.*?)\s*\(([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\)\s*$")
 
 def attached() -> list[dict]:
     """Return the currently imported (attached) devices."""
+    if IS_MACOS and usbip_bin() is None:
+        return []  # no vhci-hcd on macOS: nothing can be attached locally
     proc = run(["usbip", "port"], privileged=True, timeout=15)
     result: list[dict] = []
     current: dict | None = None
@@ -241,6 +333,12 @@ def vhci_present() -> bool:
 
 def ensure_vhci() -> None:
     """Load the vhci-hcd module if it is missing."""
+    if IS_MACOS:
+        raise UsbipError(
+            "attaching is not supported on macOS: it has no vhci-hcd, so a "
+            "virtual USB host controller driver is needed (not provided by "
+            "usbipmgr) - check and list servers here, attach from Linux"
+        )
     if vhci_present():
         return
     run(["modprobe", "vhci-hcd"], privileged=True, timeout=20)
@@ -301,7 +399,7 @@ def server_status(srv: dict) -> dict:
     }
     if status["online"]:
         try:
-            status["devices"] = remote_devices(host)
+            status["devices"] = remote_devices(host, port=port)
         except UsbipError as exc:
             status["error"] = str(exc)
     try:
@@ -317,7 +415,7 @@ def resolve_busid(srv: dict, explicit: str | None = None) -> str:
         return explicit
     if srv.get("busid"):
         return srv["busid"]
-    devices = remote_devices(srv["host"])
+    devices = remote_devices(srv["host"], port=int(srv.get("port") or DEFAULT_PORT))
     if not devices:
         raise UsbipError(f"{srv['host']} does not export any devices")
     return devices[0]["busid"]

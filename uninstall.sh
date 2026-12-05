@@ -36,7 +36,13 @@ if [ "$(id -u)" = 0 ]; then SUDO=""; else SUDO="sudo"; fi
 
 # Home directory of the user who ran the script (even through sudo).
 if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then
-  USER_HOME="$(getent passwd "${SUDO_USER}" | cut -d: -f6)"
+  if command -v getent >/dev/null 2>&1; then
+    USER_HOME="$(getent passwd "${SUDO_USER}" | cut -d: -f6)"
+  elif command -v dscl >/dev/null 2>&1; then
+    USER_HOME="$(dscl . -read "/Users/${SUDO_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  else
+    USER_HOME="$(eval echo "~${SUDO_USER}")"
+  fi
 else
   USER_HOME="${HOME}"
 fi
@@ -49,6 +55,7 @@ STATE_HOME="${XDG_STATE_HOME:-$USER_HOME/.local/state}"
 
 detect_distro() {
   local id="" like=""
+  if [ "$(uname -s)" = "Darwin" ]; then echo macos; return; fi
   if [ -r /etc/os-release ]; then . /etc/os-release; id="${ID:-}"; like="${ID_LIKE:-}"; fi
   case " ${id} ${like} " in
     *" nixos "*) echo nixos; return ;;
@@ -125,18 +132,21 @@ remove_fallback() {
 }
 log "Removing fallback install files"
 remove_fallback "$USER_HOME/.local"
-$SUDO rm -rf "/usr/local/lib/$PKG"
-$SUDO rm -f "/usr/local/bin/$PKG" "/usr/local/bin/$PKG-gui" \
-  "/usr/local/share/applications/$PKG.desktop" \
-  "/usr/local/share/icons/hicolor/scalable/apps/$PKG.svg" \
-  "/usr/local/share/icons/hicolor/scalable/apps/$PKG-symbolic.svg"
+rm -rf "$USER_HOME/Applications/USBIP Manager.app"
+if [ -e "/usr/local/lib/$PKG" ] || [ -e "/usr/local/bin/$PKG" ] || [ -e "/usr/local/bin/$PKG-gui" ]; then
+  $SUDO rm -rf "/usr/local/lib/$PKG"
+  $SUDO rm -f "/usr/local/bin/$PKG" "/usr/local/bin/$PKG-gui" \
+    "/usr/local/share/applications/$PKG.desktop" \
+    "/usr/local/share/icons/hicolor/scalable/apps/$PKG.svg" \
+    "/usr/local/share/icons/hicolor/scalable/apps/$PKG-symbolic.svg"
+fi
 
 # --- 3. saved data ----------------------------------------------------------
 if [ "$PURGE" = 1 ]; then
   log "Purging all saved data (config, cache, state, logs)"
   rm -rf "$CONFIG_HOME/$PKG" "$CACHE_HOME/$PKG" "$DATA_HOME/$PKG" "$STATE_HOME/$PKG"
   rm -f /tmp/"$PKG"*.log /tmp/"$PKG"*.pid
-  $SUDO rm -f "/etc/modules-load.d/$PKG.conf"
+  [ -e "/etc/modules-load.d/$PKG.conf" ] && $SUDO rm -f "/etc/modules-load.d/$PKG.conf"
   log "  removed: $CONFIG_HOME/$PKG, $CACHE_HOME/$PKG, $DATA_HOME/$PKG, $STATE_HOME/$PKG, /etc/modules-load.d/$PKG.conf"
 else
   log "Keeping your saved servers: $CONFIG_HOME/$PKG (use --purge to remove everything)"
@@ -148,4 +158,8 @@ command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$
 
 printf '\n%s==>%s %s%sDone - USBIP Manager removed.%s\n' \
   "$C_BLUE" "$C_RESET" "$C_GREEN" "$C_BOLD" "$C_RESET"
-warn "System dependencies (usbip, gtk4, python3-gi) and the vhci-hcd module are left in place."
+if [ "$DISTRO" = "macos" ]; then
+  warn "Homebrew packages (python, gtk4, pygobject3) are left in place."
+else
+  warn "System dependencies (usbip, gtk4, python3-gi) and the vhci-hcd module are left in place."
+fi

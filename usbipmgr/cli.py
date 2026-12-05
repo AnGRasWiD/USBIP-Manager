@@ -64,7 +64,7 @@ def cmd_devices(args: argparse.Namespace) -> int:
     if not core.check_host(srv["host"], int(srv.get("port") or core.DEFAULT_PORT)):
         print(f"{srv['host']} is unreachable", file=sys.stderr)
         return 1
-    devices = core.remote_devices(srv["host"])
+    devices = core.remote_devices(srv["host"], port=int(srv.get("port") or core.DEFAULT_PORT))
     attached = {p.get("busid"): p.get("port") for p in core.attached_for(srv["host"])}
     if not devices:
         if attached:
@@ -128,7 +128,11 @@ def cmd_ports(args: argparse.Namespace) -> int:
 
 
 def cmd_gui(args: argparse.Namespace) -> int:
-    from .gui import main as gui_main
+    try:
+        from .gui import main as gui_main
+    except ImportError as exc:
+        print(f"error: the GUI needs GTK4 + PyGObject ({exc})", file=sys.stderr)
+        return 1
     return gui_main(sys.argv[:1])
 
 

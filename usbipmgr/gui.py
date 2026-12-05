@@ -12,7 +12,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from . import __app_id__, __app_name__, __version__, core  # noqa: E402
 
@@ -97,6 +97,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.server_list = Gtk.ListBox()
         self.server_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.server_list.connect("row-selected", self.on_server_selected)
+        self.server_list.connect("row-activated", self.on_row_activated)
         scroll = Gtk.ScrolledWindow()
         scroll.set_child(self.server_list)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -114,6 +115,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.title_label.add_css_class("title-2")
         self.host_label = Gtk.Label(xalign=0)
         self.host_label.add_css_class("dim-label")
+        for label in (self.title_label, self.host_label):
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_max_width_chars(1)
         self.status_label = Gtk.Label(xalign=0)
         self.status_label.set_wrap(True)
         detail.append(self.title_label)
@@ -129,6 +133,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.remove_btn.connect("clicked", lambda *_: self.on_remove())
         actions.append(self.refresh_detail_btn)
         actions.append(self.disconnect_btn)
+        actions.append(self.remove_btn)
         self.actions_box = actions
         detail.append(actions)
 
@@ -149,8 +154,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.statusbar.set_margin_start(12)
         self.statusbar.set_margin_end(12)
         self.statusbar.add_css_class("dim-label")
+        self.statusbar.set_ellipsize(Pango.EllipsizeMode.END)
+        self.statusbar.set_max_width_chars(1)
         root.append(Gtk.Separator())
         root.append(self.statusbar)
+
+        # --- context menu for the server rows (right click) ---
+        self._row_popover: Gtk.Popover | None = None
+        self._server_menu = Gio.Menu()
+        self._server_menu.append("Refresh", "win.server-refresh")
+        self._server_menu.append("Remove server", "win.server-remove")
+        for name, callback in (("server-refresh", self.on_menu_refresh),
+                               ("server-remove", self.on_menu_remove)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", callback)
+            self.add_action(action)
 
         self.reload_servers()
 
@@ -159,14 +177,17 @@ class MainWindow(Gtk.ApplicationWindow):
         self.statusbar.set_text(text)
 
     def reload_servers(self, select: str | None = None) -> None:
+        if self._row_popover is not None:
+            self._row_popover.popdown()
         self._rows.clear()
         while (child := self.server_list.get_first_child()) is not None:
             self.server_list.remove(child)
         srv_list = core.servers()
         if not srv_list:
             row = Gtk.ListBoxRow()
-            row.set_activatable(False)
-            label = Gtk.Label(label="No servers.\nClick + to add one.", justify=Gtk.Justification.CENTER)
+            row.set_activatable(True)
+            row.set_tooltip_text("Add a server")
+            label = Gtk.Label(label="No servers.\nClick here to add one.", justify=Gtk.Justification.CENTER)
             label.set_margin_top(16)
             label.set_margin_bottom(16)
             row.set_child(label)
@@ -191,9 +212,13 @@ class MainWindow(Gtk.ApplicationWindow):
         dot = Gtk.Label(use_markup=True)
         dot.set_markup(_dot(None))
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        texts.set_hexpand(True)
         name = Gtk.Label(label=srv.get("name", ""), xalign=0)
         host = Gtk.Label(label=srv.get("host", ""), xalign=0)
         host.add_css_class("dim-label")
+        for label in (name, host):
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_max_width_chars(1)
         texts.append(name)
         texts.append(host)
         box.append(dot)
@@ -201,6 +226,10 @@ class MainWindow(Gtk.ApplicationWindow):
         row.set_child(box)
         row._dot = dot  # type: ignore[attr-defined]
         row._srv = srv  # type: ignore[attr-defined]
+        gesture = Gtk.GestureClick()
+        gesture.set_button(3)
+        gesture.connect("pressed", self.on_server_right_click, row)
+        row.add_controller(gesture)
         self._rows[srv["name"]] = row
         return row
 
@@ -209,6 +238,39 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self.selected = row._srv
         self.refresh_detail()
+
+    def on_row_activated(self, _listbox, row) -> None:
+        # The placeholder row ("No servers") also opens the add-server dialog.
+        if row is not None and not hasattr(row, "_srv"):
+            self.on_add(None)
+
+    # ------------------------------------------------------- context menu
+    def on_server_right_click(self, _gesture, _n_press, x, y, row) -> None:
+        if not hasattr(row, "_srv"):
+            return
+        self.server_list.select_row(row)
+        if self._row_popover is not None:
+            self._row_popover.popdown()
+        popover = Gtk.PopoverMenu.new_from_model(self._server_menu)
+        popover.set_parent(row)
+        popover.set_has_arrow(False)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popover.set_pointing_to(rect)
+        popover.connect("closed", self._on_row_popover_closed)
+        self._row_popover = popover
+        popover.popup()
+
+    def _on_row_popover_closed(self, popover) -> None:
+        popover.unparent()
+        if self._row_popover is popover:
+            self._row_popover = None
+
+    def on_menu_refresh(self, *_args) -> None:
+        self.refresh_detail()
+
+    def on_menu_remove(self, *_args) -> None:
+        self.on_remove()
 
     def show_empty_detail(self) -> None:
         self.selected = None
@@ -484,14 +546,28 @@ class App(Gtk.Application):
         self.window: MainWindow | None = None
         self.tray = None
 
+    def do_startup(self) -> None:
+        Gtk.Application.do_startup(self)
+        settings = Gtk.Settings.get_default()
+        if settings is None:
+            return
+        if (hasattr(Gtk, "InterfaceColorScheme")
+                and settings.find_property("gtk-interface-color-scheme") is not None):
+            settings.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
+        else:  # GTK < 4.20
+            settings.set_property("gtk-application-prefer-dark-theme", True)
+
     def do_activate(self) -> None:
         if self.window is None:
             self.window = MainWindow(self)
             self.window.set_hide_on_close(True)  # closing hides it; the tray keeps it alive
             try:
-                from .tray import Tray
-                self.tray = Tray(on_open=self._present, on_quit=self.quit,
-                                 menu_provider=self._tray_menu)
+                if sys.platform == "darwin":
+                    from .tray_mac import TrayMac as TrayImpl
+                else:
+                    from .tray import Tray as TrayImpl
+                self.tray = TrayImpl(on_open=self._present, on_quit=self.quit,
+                                     menu_provider=self._tray_menu)
             except Exception:  # noqa: BLE001 - the tray icon is optional
                 self.tray = None
         self.window.present()
@@ -503,6 +579,14 @@ class App(Gtk.Application):
     # -- tray menu: attached devices (Detach) + servers (Attach) -------------
     def _tray_menu(self) -> list[dict]:
         entries: list[dict] = []
+        if core.IS_MACOS:
+            # macOS cannot attach (no vhci-hcd): server entries just show the window.
+            for srv in core.servers():
+                entries.append({"label": f"Show  {srv.get('name')}",
+                                "callback": (lambda s=srv: self._tray_show(s))})
+            if not entries:
+                entries.append({"label": "No servers configured", "callback": None})
+            return entries
         try:
             attached = core.attached()
         except core.UsbipError:
@@ -539,6 +623,14 @@ class App(Gtk.Application):
             if self.tray is not None:
                 GLib.idle_add(self.tray.refresh)
         threading.Thread(target=work, daemon=True).start()
+
+    def _tray_show(self, srv: dict) -> None:
+        """macOS menu bar: open the window with the chosen server selected."""
+        self._present()
+        if self.window is not None:
+            row = self.window._rows.get(srv.get("name"))
+            if row is not None:
+                self.window.server_list.select_row(row)
 
 
 def main(argv: list[str] | None = None) -> int:

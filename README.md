@@ -95,6 +95,14 @@ After that you have:
   the programs you install live), and your Mac home folder is shared into it
   at `/machome` (read-write), so you can move files in and out easily.
 
+Re-running the installer only updates USBIP Manager itself - the Linux
+machine, its image and everything you installed inside it are left alone.
+To update the machine itself, do it whenever you like:
+
+```bash
+limactl shell usbipmgr -- bash -lc 'sudo apt update && sudo apt full-upgrade'
+```
+
 #### Prefer a different Linux?
 
 Debian is the default. If you would rather have Fedora, Alpine or Arch:

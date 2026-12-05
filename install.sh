@@ -4,6 +4,7 @@
 #
 # By default (auto): detect the distribution, install the required dependencies,
 # build the native package (deb / rpm / pkg.tar.zst / nix) and install it.
+# On macOS it installs into ~/.local (Homebrew provides the GUI dependencies).
 #
 #   ./install.sh                    # auto: deps + package + install
 #   ./install.sh --uninstall        # remove the installed package
@@ -20,6 +21,7 @@ WORK=""
 MODE="auto"
 PREFIX=""
 UNINSTALL=0
+GUI_INSTALLED=1
 
 # Colors (only when stdout is a terminal).
 if [ -t 1 ]; then
@@ -67,7 +69,7 @@ while [ $# -gt 0 ]; do
     --user)      MODE="fallback"; PREFIX="$HOME/.local" ;;
     --system)    MODE="fallback"; PREFIX="/usr/local" ;;
     --prefix)    MODE="fallback"; PREFIX="${2:?missing value for --prefix}"; shift ;;
-    -h|--help)   sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -75,6 +77,7 @@ done
 
 detect_distro() {
   local id="" like=""
+  if [ "$(uname -s)" = "Darwin" ]; then echo macos; return; fi
   if [ -r /etc/os-release ]; then . /etc/os-release; id="${ID:-}"; like="${ID_LIKE:-}"; fi
   case " ${id} ${like} " in
     *" nixos "*) echo nixos; return ;;
@@ -102,10 +105,26 @@ fallback_install() {
   local prefix="${PREFIX:-$HOME/.local}"
   local bindir="$prefix/bin" appdir="$prefix/lib/$PKG"
   local desktopdir="$prefix/share/applications" icondir="$prefix/share/icons/hicolor/scalable/apps"
-  command -v python3 >/dev/null || die "python3 not found in PATH"
+  local gui_shebang="#!/usr/bin/env python3"
+  command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 \
+    || die "python3 not found in PATH"
+  if [ "$DISTRO" = "macos" ]; then
+    # The GUI runs with whichever python3 can import GTK4 (usually Homebrew's).
+    gui_shebang="#!$(macos_gui_python || true)"
+    if [ "$gui_shebang" = "#!" ]; then
+      gui_shebang=""
+      warn "GTK4/PyGObject not found - installing the CLI only (GUI: brew install gtk4 pygobject3)"
+    fi
+  fi
   log "Installing (fallback) into $prefix"
-  mkdir -p "$appdir/$PKG" "$bindir" "$desktopdir" "$icondir"
+  # Clean reinstall: drop the previous version first.
+  rm -rf "$appdir/$PKG"
+  rm -f "$bindir/$PKG" "$bindir/$PKG-gui"
+  mkdir -p "$appdir/$PKG" "$bindir"
   cp "$SRC"/$PKG/*.py "$appdir/$PKG/"
+  if [ "$DISTRO" = "macos" ] && [ -f "$SRC/data/icons/$PKG-menubar.png" ]; then
+    cp "$SRC/data/icons/$PKG-menubar.png" "$appdir/$PKG/"
+  fi
 
   cat > "$bindir/$PKG" <<EOF
 #!/usr/bin/env python3
@@ -114,21 +133,37 @@ sys.path.insert(0, "$appdir")
 from $PKG.cli import main
 raise SystemExit(main())
 EOF
-  cat > "$bindir/$PKG-gui" <<EOF
-#!/usr/bin/env python3
+  chmod 0755 "$bindir/$PKG"
+  GUI_INSTALLED=0
+  if [ -n "$gui_shebang" ]; then
+    cat > "$bindir/$PKG-gui" <<EOF
+$gui_shebang
 import sys
 sys.path.insert(0, "$appdir")
 from $PKG.gui import main
 raise SystemExit(main())
 EOF
-  chmod 0755 "$bindir/$PKG" "$bindir/$PKG-gui"
-  sed "s|^Exec=.*|Exec=$bindir/$PKG-gui|" "$SRC/data/$PKG.desktop" > "$desktopdir/$PKG.desktop"
-  cp "$SRC/data/icons/$PKG.svg" "$icondir/$PKG.svg"
-  cp "$SRC/data/icons/$PKG-symbolic.svg" "$icondir/$PKG-symbolic.svg"
-  command -v update-desktop-database >/dev/null && update-desktop-database "$desktopdir" >/dev/null 2>&1 || true
-  command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+    chmod 0755 "$bindir/$PKG-gui"
+    GUI_INSTALLED=1
+    if [ "$DISTRO" = "macos" ]; then
+      macos_app_bundle "$bindir"
+    fi
+  fi
+  # The .desktop entry and the icon theme only make sense on Linux desktops.
+  if [ "$DISTRO" != "macos" ]; then
+    mkdir -p "$desktopdir" "$icondir"
+    sed "s|^Exec=.*|Exec=$bindir/$PKG-gui|" "$SRC/data/$PKG.desktop" > "$desktopdir/$PKG.desktop"
+    cp "$SRC/data/icons/$PKG.svg" "$icondir/$PKG.svg"
+    cp "$SRC/data/icons/$PKG-symbolic.svg" "$icondir/$PKG-symbolic.svg"
+    command -v update-desktop-database >/dev/null && update-desktop-database "$desktopdir" >/dev/null 2>&1 || true
+    command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+  fi
   echo
-  log "Done (fallback). GUI: $bindir/$PKG-gui, CLI: $bindir/$PKG"
+  if [ "$GUI_INSTALLED" = 1 ]; then
+    log "Done (fallback). GUI: $bindir/$PKG-gui, CLI: $bindir/$PKG"
+  else
+    log "Done (fallback). CLI: $bindir/$PKG"
+  fi
 }
 
 fallback_uninstall() {
@@ -137,6 +172,7 @@ fallback_uninstall() {
          "$prefix/share/applications/$PKG.desktop" \
          "$prefix/share/icons/hicolor/scalable/apps/$PKG.svg" \
          "$prefix/share/icons/hicolor/scalable/apps/$PKG-symbolic.svg"
+  rm -rf "$HOME/Applications/USBIP Manager.app"
   log "Removed (fallback) from $prefix"
 }
 
@@ -277,6 +313,120 @@ nixos_build_install() {
 }
 nixos_uninstall() { nixos_profile_remove; }
 
+# =================================== macOS ==================================
+# macOS has no usbip tools and no vhci-hcd. This installs the CLI (and the
+# GUI when Homebrew provides GTK4 + PyGObject) into ~/.local: servers can be
+# saved, checked and listed; attaching devices is Linux-only.
+macos_gui_python() {
+  local candidate
+  for candidate in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.* \
+                   /usr/local/bin/python3 /usr/local/bin/python3.* \
+                   "$(command -v python3 2>/dev/null || true)"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    if "$candidate" -c 'import gi; gi.require_version("Gtk", "4.0")' >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+macos_deps() {
+  log "Installing dependencies (macOS)"
+  if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys' >/dev/null 2>&1; then
+    if command -v brew >/dev/null 2>&1; then
+      log "Installing python3 (Homebrew)"
+      brew install python
+    else
+      die "python3 not found - install the Xcode command line tools (xcode-select --install) or Homebrew (https://brew.sh), then re-run"
+    fi
+  fi
+  if command -v brew >/dev/null 2>&1; then
+    if brew list --formula gtk4 pygobject3 >/dev/null 2>&1; then
+      log "GTK4 + PyGObject already installed (Homebrew)"
+    else
+      log "Installing the GUI dependencies (Homebrew: gtk4, pygobject3)"
+      brew install gtk4 pygobject3 \
+        || warn "could not install gtk4/pygobject3 - continuing with the CLI only"
+    fi
+  else
+    warn "Homebrew not found - the GUI needs 'gtk4' and 'pygobject3' (brew install gtk4 pygobject3); installing the CLI only"
+  fi
+  # Menu bar icon (optional): PyObjC, into the user site of the GUI python.
+  local gui_python
+  gui_python="$(macos_gui_python || true)"
+  if [ -n "$gui_python" ]; then
+    if "$gui_python" -c 'import AppKit' >/dev/null 2>&1; then
+      log "PyObjC already installed (menu bar icon)"
+    else
+      log "Installing PyObjC for the menu bar icon (pip, user site)"
+      "$gui_python" -m pip install --quiet --user --break-system-packages pyobjc-framework-Cocoa \
+        || warn "could not install PyObjC - the menu bar icon will be skipped"
+    fi
+  fi
+}
+
+macos_build_install() {
+  macos_deps
+  fallback_install
+}
+
+# A minimal .app bundle so the GUI is visible in Finder / Spotlight / Launchpad.
+macos_app_bundle() {
+  local bindir="$1"
+  local app="$HOME/Applications/USBIP Manager.app"
+  local contents="$app/Contents"
+  rm -rf "$app"
+  mkdir -p "$contents/MacOS" "$contents/Resources"
+  cat > "$contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>USBIP Manager</string>
+  <key>CFBundleDisplayName</key><string>USBIP Manager</string>
+  <key>CFBundleIdentifier</key><string>io.github.usbipmgr</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleExecutable</key><string>usbipmgr-gui</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>$PKG</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+</dict>
+</plist>
+EOF
+  cat > "$contents/MacOS/usbipmgr-gui" <<EOF
+#!/bin/sh
+exec "$bindir/$PKG-gui" "\$@"
+EOF
+  chmod 0755 "$contents/MacOS/usbipmgr-gui"
+  if [ -f "$SRC/data/icons/$PKG.icns" ]; then
+    cp "$SRC/data/icons/$PKG.icns" "$contents/Resources/$PKG.icns"
+  fi
+  log "macOS app bundle: $app"
+}
+
+macos_notes() {
+  log "macOS notes"
+  if [ "$GUI_INSTALLED" = 1 ]; then
+    printf '    - GUI: %sUSBIP Manager.app%s (Finder / Spotlight / Launchpad) or %susbipmgr-gui%s\n' \
+      "$C_CYAN" "$C_RESET" "$C_GREEN" "$C_RESET"
+    local gui_python
+    gui_python="$(macos_gui_python || true)"
+    if [ -n "$gui_python" ] && "$gui_python" -c 'import AppKit' >/dev/null 2>&1; then
+      printf '    - menu bar icon: a plug in the top bar (server list / Open / Quit)\n'
+    fi
+  fi
+  printf '    - no kernel module needed: macOS has no vhci-hcd, so attaching devices is Linux-only\n'
+  printf '    - %scheck%s / %sdevices%s / %slist%s work without the usbip tool (built-in USB/IP client)\n' \
+    "$C_GREEN" "$C_RESET" "$C_GREEN" "$C_RESET" "$C_GREEN" "$C_RESET"
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) warn "$HOME/.local/bin is not in PATH - add it: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+  esac
+}
+
 # ============================== USB/IP stack ================================
 ensure_usbip_stack() {
   log "Setting up the USB/IP stack (tools + kernel modules)"
@@ -329,6 +479,7 @@ case "$DISTRO" in
   fedora) D="fedora" ;;
   arch)   D="arch" ;;
   nixos)  D="nixos" ;;
+  macos)  D="macos" ;;
   *)      D="unknown" ;;
 esac
 
@@ -347,20 +498,35 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
-if [ "$MODE" = "fallback" ] || [ "$D" = "unknown" ]; then
-  [ "$D" = "unknown" ] && warn "Unknown distribution - using fallback mode (copying files)."
+if [ "$MODE" = "fallback" ]; then
   fallback_install
+elif [ "$D" = "unknown" ]; then
+  warn "Unknown distribution - using fallback mode (copying files)."
+  fallback_install
+elif [ "$D" = "macos" ]; then
+  macos_build_install
 else
   "${D}_build_install"
 fi
 
-ensure_usbip_stack
+if [ "$D" = "macos" ]; then
+  macos_notes
+else
+  ensure_usbip_stack
+fi
 
 echo
 printf '%s==>%s %s%sDone - USBIP Manager installed.%s\n' \
   "$C_BLUE" "$C_RESET" "$C_GREEN" "$C_BOLD" "$C_RESET"
-printf '    %sGUI%s  %s%s%s  %s(menu: USBIP Manager)%s\n' \
-  "$C_BOLD" "$C_RESET" "$C_CYAN" "usbipmgr-gui" "$C_RESET" "$C_YELLOW" "$C_RESET"
+if [ "$GUI_INSTALLED" = 1 ]; then
+  if [ "$D" = "macos" ]; then
+    printf '    %sGUI%s  %s%s%s\n' \
+      "$C_BOLD" "$C_RESET" "$C_CYAN" "usbipmgr-gui" "$C_RESET"
+  else
+    printf '    %sGUI%s  %s%s%s  %s(menu: USBIP Manager)%s\n' \
+      "$C_BOLD" "$C_RESET" "$C_CYAN" "usbipmgr-gui" "$C_RESET" "$C_YELLOW" "$C_RESET"
+  fi
+fi
 printf '    %sCLI%s  %s%s%s %s%s%s %s%s%s %s%s%s %s%s%s %s%s%s\n' \
   "$C_BOLD" "$C_RESET" \
   "$C_CYAN" "usbipmgr" "$C_RESET" \

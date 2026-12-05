@@ -322,6 +322,69 @@ def lima_instance() -> str | None:
     return LIMA_INSTANCE if (home / LIMA_INSTANCE).is_dir() else None
 
 
+def lima_running() -> bool:
+    """Is the Lima VM currently running?"""
+    limactl = _limactl_bin()
+    if lima_instance() is None or limactl is None:
+        return False
+    try:
+        proc = subprocess.run(
+            [limactl, "list", "--format", "{{.Name}} {{.Status}}"],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == LIMA_INSTANCE:
+            return parts[1] == "Running"
+    return False
+
+
+def vm_autostart() -> bool:
+    """May commands start the machine by themselves? (default: no)"""
+    path = config_dir() / "vm.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return bool(data.get("autostart", False))
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def set_vm_autostart(enabled: bool) -> None:
+    directory = config_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "vm.json"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"autostart": bool(enabled)}, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def vm_start() -> None:
+    """Start the Linux machine now (a one-time start)."""
+    limactl = _limactl_bin()
+    if lima_instance() is None or limactl is None:
+        raise UsbipError("no Linux machine found - run ./install.sh first")
+    if lima_running():
+        return
+    proc = run([limactl, "start", "--tty=false", LIMA_INSTANCE], timeout=600)
+    if proc.returncode != 0:
+        raise UsbipError((proc.stderr or proc.stdout).strip() or "could not start the machine")
+
+
+def vm_stop() -> None:
+    """Stop the Linux machine now (a one-time stop)."""
+    limactl = _limactl_bin()
+    if lima_instance() is None or limactl is None:
+        raise UsbipError("no Linux machine found - run ./install.sh first")
+    if not lima_running():
+        return
+    proc = run([limactl, "stop", LIMA_INSTANCE], timeout=120)
+    if proc.returncode != 0:
+        raise UsbipError((proc.stderr or proc.stdout).strip() or "could not stop the machine")
+
+
 def macos_backend() -> str | None:
     """How attaching works on this Mac: 'lima', 'usbip-macos' or None."""
     if not IS_MACOS:
@@ -340,7 +403,18 @@ def _lima_run(args: list[str], timeout: int = 120) -> subprocess.CompletedProces
     return run([limactl, "shell", LIMA_INSTANCE, "--"] + args, timeout=timeout)
 
 
+# Removes the current user's leftover System V semaphores. Some vendor
+# scanner drivers (Brother) leave a stuck lock behind when a scan is
+# interrupted, which makes every following scan hang forever.
+_VM_CLEAR_LOCKS = (
+    "for id in $(ipcs -s | awk -v u=\"$USER\" '$3==u {print $2}'); "
+    "do ipcrm -s \"$id\" 2>/dev/null; done; "
+)
+
+
 def _lima_attached() -> list[dict]:
+    if not lima_running():
+        return []  # nothing can be attached while the machine is off
     proc = _lima_run(["sudo", "usbip", "port"], timeout=90)
     if proc.returncode != 0:
         raise UsbipError((proc.stderr or proc.stdout).strip() or "cannot list the VM's ports")
@@ -348,6 +422,15 @@ def _lima_attached() -> list[dict]:
 
 
 def _lima_attach(host: str, busid: str, port: int) -> str:
+    if not lima_running() and not vm_autostart():
+        raise UsbipError(
+            "the Linux machine is not running - start it with 'usbipmgr vm start' "
+            "or enable automatic start with 'usbipmgr vm autostart on'"
+        )
+    try:
+        _lima_run(["bash", "-c", _VM_CLEAR_LOCKS + "true"], timeout=30)
+    except UsbipError:
+        pass
     for entry in _lima_attached():
         if entry.get("host") == host and entry.get("busid") == busid:
             return entry["port"]
@@ -364,6 +447,8 @@ def _lima_attach(host: str, busid: str, port: int) -> str:
 
 
 def _lima_detach(port: str) -> None:
+    if not lima_running():
+        return  # the machine is off, so nothing is attached
     proc = _lima_run(["sudo", "usbip", "detach", "-p", str(port)], timeout=90)
     if proc.returncode != 0:
         raise UsbipError((proc.stderr or proc.stdout).strip() or "could not detach in the VM")
@@ -510,7 +595,9 @@ def _info_plist(name: str) -> str:
 def vm_apps() -> list[dict]:
     """List the graphical applications installed inside the Lima VM."""
     if lima_instance() is None:
-        raise UsbipError("no Lima VM found - run ./install.sh first")
+        raise UsbipError("no Linux machine found - run ./install.sh first")
+    if not lima_running() and not vm_autostart():
+        raise UsbipError("the Linux machine is not running - start it with 'usbipmgr vm start'")
     proc = _lima_run(["python3", "-c", _VM_APPS_SCRIPT], timeout=90)
     if proc.returncode != 0:
         raise UsbipError((proc.stderr or proc.stdout).strip() or "cannot list apps in the VM")
@@ -575,6 +662,9 @@ def _make_icns(data: bytes, suffix: str, dest: Path) -> bool:
         return False
 
 
+_SCANNER_PROGRAMS = ("simple-scan", "xsane", "skanlite", "scanimage")
+
+
 def sync_vm_apps(applications_dir: Path | None = None) -> dict:
     """Create macOS app bundles for the graphical programs in the VM.
 
@@ -582,7 +672,9 @@ def sync_vm_apps(applications_dir: Path | None = None) -> dict:
     removed on the next sync.
     """
     if lima_instance() is None:
-        raise UsbipError("no Lima VM found - run ./install.sh first")
+        raise UsbipError("no Linux machine found - run ./install.sh first")
+    if not lima_running() and not vm_autostart():
+        return {"created": [], "removed": [], "skipped": True}
     apps_dir = applications_dir or (Path.home() / "Applications")
     apps_dir.mkdir(parents=True, exist_ok=True)
     limactl = _limactl_bin() or "limactl"
@@ -596,6 +688,9 @@ def sync_vm_apps(applications_dir: Path | None = None) -> dict:
         if exec_cmd.split()[0] in ("usbipmgr", "usbipmgr-gui"):
             continue  # the manager itself runs on the Mac, not in the VM
         wanted.add(name)
+        if exec_cmd.split()[0] in _SCANNER_PROGRAMS:
+            # Clear leftover locks from an interrupted scan before starting.
+            exec_cmd = _VM_CLEAR_LOCKS + "exec " + exec_cmd
         bundle = apps_dir / f"{name}.app"
         contents = bundle / "Contents"
         (contents / "MacOS").mkdir(parents=True, exist_ok=True)
@@ -606,7 +701,7 @@ def sync_vm_apps(applications_dir: Path | None = None) -> dict:
             _LAUNCHER_TEMPLATE
             .replace("__NAME__", name)
             .replace("__LIMACTL__", limactl)
-            .replace("__EXEC__", exec_cmd)
+            .replace("__EXEC__", shlex.quote(exec_cmd))
         )
         launcher.chmod(0o755)
         (contents / "Info.plist").write_text(_info_plist(name))
@@ -918,11 +1013,14 @@ def server_status(srv: dict) -> dict:
 
 
 def resolve_busid(srv: dict, explicit: str | None = None) -> str:
-    """Pick a busid: explicit -> stored in config -> first remote device."""
+    """Pick a busid: explicit -> stored -> already attached -> first remote."""
     if explicit:
         return explicit
     if srv.get("busid"):
         return srv["busid"]
+    for entry in attached_for(srv["host"]):
+        if entry.get("busid"):
+            return entry["busid"]
     devices = remote_devices(srv["host"], port=int(srv.get("port") or DEFAULT_PORT))
     if not devices:
         raise UsbipError(f"{srv['host']} does not export any devices")

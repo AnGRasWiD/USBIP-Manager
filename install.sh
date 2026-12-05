@@ -708,6 +708,16 @@ ensure_usbip_stack() {
   else
     warn "the 'usbip' tool is missing - install usbip-utils / usbip / linux-tools-common"
   fi
+
+  # 5. Let normal users access devices attached over USB/IP (udev).
+  if [ -d /etc/udev/rules.d ]; then
+    if [ ! -e /etc/udev/rules.d/60-$PKG.rules ]; then
+      printf 'SUBSYSTEM=="usb", DEVPATH=="*vhci_hcd*", MODE="0666"\n' \
+        | $SUDO tee /etc/udev/rules.d/60-$PKG.rules >/dev/null 2>&1 || true
+    fi
+    $SUDO udevadm control --reload-rules >/dev/null 2>&1 || true
+    $SUDO udevadm trigger --subsystem-match=usb >/dev/null 2>&1 || true
+  fi
 }
 
 # ================================== actions =================================

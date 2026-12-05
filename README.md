@@ -142,6 +142,12 @@ A complete example - a scanner app with the manufacturer's driver:
    > emulation once:
    > `sudo dpkg --add-architecture i386 && sudo apt install qemu-user-static binfmt-support`
    > - then install the `.i386.deb` files (or the 32-bit program) normally.
+
+   > **Scanner hangs after an interrupted scan?** Some vendor drivers (for
+   > example Brother's) leave a stuck lock behind when a scan is interrupted,
+   > and every following scan waits on it forever. Re-attaching the device
+   > (`usbipmgr connect <server>`) clears it, and the scanner icon created by
+   > `usbipmgr apps` clears it automatically every time you open it.
 6. Use it. Command-line tools can write straight to your Mac home folder:
    `scanimage --format=png > /machome/Downloads/scan.png`.
    Graphical programs need a screen on the Mac; the simplest way is XQuartz:
@@ -175,6 +181,24 @@ They are refreshed automatically:
 Their windows are shown with [XQuartz](https://www.xquartz.org)
 (`brew install --cask xquartz`, then log out and back in - needed only once);
 if XQuartz is missing, the icon tells you.
+
+#### Starting and stopping the machine
+
+The Linux machine does **not** start automatically. You start it when you
+need it:
+
+| Command | What it does |
+|---|---|
+| `usbipmgr vm start` | start the machine now |
+| `usbipmgr vm stop` | stop the machine now |
+| `usbipmgr vm status` | show whether it is running, and the autostart setting |
+| `usbipmgr vm autostart on` | let commands start it automatically when they need it |
+| `usbipmgr vm autostart off` | never start it automatically (the default) |
+
+With automatic start off, commands that need the machine (`usbipmgr connect`,
+`usbipmgr apps`) tell you to start it first; `usbipmgr check` and
+`usbipmgr devices` keep working because they only talk to the server over the
+network.
 
 #### Native host install (advanced)
 

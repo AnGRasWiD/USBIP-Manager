@@ -796,3 +796,19 @@ printf '         %s%s%s %s%s%s %s%s%s\n' \
   "$C_CYAN" "usbipmgr" "$C_RESET" \
   "$C_GREEN" "connect" "$C_RESET" \
   "$C_YELLOW" "<name>" "$C_RESET"
+if [ "$D" = "macos" ] && [ "$MACOS_MODE" = "lima" ]; then
+  printf '    %sVM%s   %s%s%s %s%s%s %s%s%s %s%s%s %s%s%s\n' \
+    "$C_BOLD" "$C_RESET" \
+    "$C_CYAN" "usbipmgr" "$C_RESET" \
+    "$C_GREEN" "vm" "$C_RESET" \
+    "$C_YELLOW" "start" "$C_RESET" \
+    "$C_MAGENTA" "|" "$C_RESET" \
+    "$C_YELLOW" "stop" "$C_RESET"
+  printf '         %s%s%s %s%s%s %s%s%s %s%s%s %s%s%s %s%s%s\n' \
+    "$C_CYAN" "usbipmgr" "$C_RESET" \
+    "$C_GREEN" "vm" "$C_RESET" \
+    "$C_YELLOW" "autostart" "$C_RESET" \
+    "$C_MAGENTA" "on" "$C_RESET" \
+    "$C_MAGENTA" "|" "$C_RESET" \
+    "$C_YELLOW" "off" "$C_RESET"
+fi

@@ -185,6 +185,10 @@ if [ "$PURGE" = 1 ]; then
   rm -rf "$CONFIG_HOME/$PKG" "$CACHE_HOME/$PKG" "$DATA_HOME/$PKG" "$STATE_HOME/$PKG"
   rm -f /tmp/"$PKG"*.log /tmp/"$PKG"*.pid
   [ -e "/etc/modules-load.d/$PKG.conf" ] && $SUDO rm -f "/etc/modules-load.d/$PKG.conf"
+  if [ -e "/etc/udev/rules.d/60-$PKG.rules" ]; then
+    $SUDO rm -f "/etc/udev/rules.d/60-$PKG.rules"
+    $SUDO udevadm control --reload-rules >/dev/null 2>&1 || true
+  fi
   log "  removed: $CONFIG_HOME/$PKG, $CACHE_HOME/$PKG, $DATA_HOME/$PKG, $STATE_HOME/$PKG, /etc/modules-load.d/$PKG.conf"
 else
   log "Keeping your saved servers: $CONFIG_HOME/$PKG (use --purge to remove everything)"

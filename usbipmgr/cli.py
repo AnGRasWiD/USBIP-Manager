@@ -136,6 +136,9 @@ def cmd_apps(args: argparse.Namespace) -> int:
         print("error: 'usbipmgr apps' works on macOS only", file=sys.stderr)
         return 1
     result = core.sync_vm_apps()
+    if result.get("skipped"):
+        print("The Linux machine is not running - start it with 'usbipmgr vm start'.")
+        return 0
     created = result.get("created", [])
     removed = result.get("removed", [])
     if created:
@@ -146,6 +149,28 @@ def cmd_apps(args: argparse.Namespace) -> int:
         print("No graphical programs found in the machine - nothing to sync.")
     for name in removed:
         print(f"Removed: {name}")
+    return 0
+
+
+def cmd_vm(args: argparse.Namespace) -> int:
+    if not core.IS_MACOS:
+        print("error: 'usbipmgr vm' works on macOS only", file=sys.stderr)
+        return 1
+    if args.vm_command == "start":
+        core.vm_start()
+        print("The Linux machine is running.")
+    elif args.vm_command == "stop":
+        core.vm_stop()
+        print("The Linux machine is stopped.")
+    elif args.vm_command == "status":
+        running = core.lima_running()
+        autostart = core.vm_autostart()
+        print(f"machine:   {'running' if running else 'stopped'}")
+        print(f"autostart: {'on' if autostart else 'off'}")
+    elif args.vm_command == "autostart":
+        enabled = args.state == "on"
+        core.set_vm_autostart(enabled)
+        print(f"Automatic start is now {'on' if enabled else 'off'}.")
     return 0
 
 
@@ -202,6 +227,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("apps", help="create macOS icons for programs installed in the VM")
     p.set_defaults(func=cmd_apps)
+
+    p = sub.add_parser("vm", help="control the Linux machine (macOS)")
+    vm_sub = p.add_subparsers(dest="vm_command", required=True)
+    vm_sub.add_parser("start", help="start the machine now")
+    vm_sub.add_parser("stop", help="stop the machine now")
+    vm_sub.add_parser("status", help="show the machine state and the autostart setting")
+    vm_auto = vm_sub.add_parser("autostart", help="start the machine automatically when needed")
+    vm_auto.add_argument("state", choices=["on", "off"])
+    p.set_defaults(func=cmd_vm)
 
     p = sub.add_parser("gui", help="launch the graphical client")
     p.set_defaults(func=cmd_gui)

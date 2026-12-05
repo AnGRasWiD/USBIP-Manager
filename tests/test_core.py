@@ -362,6 +362,7 @@ class VmAppsTest(unittest.TestCase):
             apps_dir = core.Path(tmp) / "Applications"
             app = {"name": "Demo App", "exec": "demo %U", "icon": ""}
             with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "lima_running", return_value=True), \
                  mock.patch.object(core, "vm_apps", return_value=[app]):
                 result = core.sync_vm_apps(apps_dir)
             self.assertEqual(result["created"], ["Demo App"])
@@ -373,16 +374,66 @@ class VmAppsTest(unittest.TestCase):
             self.assertIn("demo", text)
             self.assertIn("XQuartz", text)
             with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "lima_running", return_value=True), \
                  mock.patch.object(core, "vm_apps", return_value=[]):
                 result = core.sync_vm_apps(apps_dir)
             self.assertEqual(result["removed"], ["Demo App"])
             self.assertFalse(bundle.exists())
+
+    def test_sync_skips_when_machine_is_stopped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "lima_running", return_value=False), \
+                 mock.patch.object(core, "vm_autostart", return_value=False):
+                result = core.sync_vm_apps(core.Path(tmp) / "Applications")
+            self.assertTrue(result.get("skipped"))
+
+    def test_scanner_launcher_clears_stale_locks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apps_dir = core.Path(tmp) / "Applications"
+            app = {"name": "Document Scanner", "exec": "simple-scan", "icon": ""}
+            with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "lima_running", return_value=True), \
+                 mock.patch.object(core, "vm_apps", return_value=[app]):
+                core.sync_vm_apps(apps_dir)
+            launcher = apps_dir / "Document Scanner.app" / "Contents" / "MacOS" / "Document Scanner"
+            text = launcher.read_text()
+            self.assertIn("ipcrm", text)
+            self.assertIn("exec simple-scan", text)
 
     def test_sync_requires_the_vm(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(core, "lima_instance", return_value=None):
                 with self.assertRaises(core.UsbipError):
                     core.sync_vm_apps(core.Path(tmp))
+
+
+class VmControlTest(unittest.TestCase):
+    """macOS: starting/stopping the Linux machine."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_autostart_defaults_to_off(self):
+        self.assertFalse(core.vm_autostart())
+
+    def test_autostart_roundtrip(self):
+        core.set_vm_autostart(True)
+        self.assertTrue(core.vm_autostart())
+        core.set_vm_autostart(False)
+        self.assertFalse(core.vm_autostart())
+
+    def test_lima_running_parses_status(self):
+        for status, expected in (("Running", True), ("Stopped", False)):
+            fake = subprocess.CompletedProcess([], 0, f"usbipmgr {status}\n", "")
+            with mock.patch.object(core, "lima_instance", return_value="usbipmgr"), \
+                 mock.patch.object(core, "_limactl_bin", return_value="/opt/homebrew/bin/limactl"), \
+                 mock.patch.object(core.subprocess, "run", return_value=fake):
+                self.assertEqual(core.lima_running(), expected)
 
 
 if __name__ == "__main__":

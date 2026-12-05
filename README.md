@@ -148,6 +148,12 @@ A complete example - a scanner app with the manufacturer's driver:
    > and every following scan waits on it forever. Re-attaching the device
    > (`usbipmgr connect <server>`) clears it, and the scanner icon created by
    > `usbipmgr apps` clears it automatically every time you open it.
+
+   > **Scanner tip:** set the page size in the scanner app to **A4**
+   > explicitly - the automatic page-size detection can crop a blank page
+   > down to nothing. A full A4 page takes about half a minute (the vendor
+   > driver runs through emulation on Apple Silicon), so 150-300 dpi is a
+   > good choice.
 6. Use it. Command-line tools can write straight to your Mac home folder:
    `scanimage --format=png > /machome/Downloads/scan.png`.
    Graphical programs need a screen on the Mac; the simplest way is XQuartz:

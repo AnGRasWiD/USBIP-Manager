@@ -43,7 +43,7 @@ python3.pkgs.buildPythonApplication {
   meta = with lib; {
     description = "Tiny USB/IP client (GTK4 GUI + CLI)";
     homepage = "https://github.com/AnGRasWiD/USBIP-Manager";
-    license = licenses.wtfpl;
+    license = licenses.mit;
     platforms = platforms.linux;
     mainProgram = "usbipmgr-gui";
   };

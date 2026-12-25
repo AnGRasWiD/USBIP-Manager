@@ -486,8 +486,7 @@ class MainWindow(Gtk.ApplicationWindow):
         about.set_program_name(__app_name__)
         about.set_version(__version__)
         about.set_comments("A tiny USB/IP client - attach printers and other USB devices over the network.")
-        about.set_license_type(Gtk.License.CUSTOM)
-        about.set_license("WTFPL - Do What The Fuck You Want To Public License.")
+        about.set_license_type(Gtk.License.MIT_X11)
         about.present()
 
 

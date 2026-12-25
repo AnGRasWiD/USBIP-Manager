@@ -2,7 +2,7 @@ Name:           usbipmgr
 Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Tiny USB/IP client (GTK4 GUI + CLI)
-License:        WTFPL
+License:        MIT
 URL:            https://github.com/AnGRasWiD/USBIP-Manager
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
